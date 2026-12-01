@@ -402,6 +402,24 @@ function parseOrder(wb){
   return Object.values(m).map(function(x){ delete x._p; return x; });
 }
 
+/* 30 พ.ย.69: Supabase ส่งได้ไม่เกิน 1,000 แถวต่อครั้ง — ออเดอร์มี >1,000 แล้ว (30/11 = 1,077)
+   อ่านแบบเดิมได้ไม่ครบ → ผลรวมยอดบิลขาด → ensureCreditBills ซิงก์ยอดบิลลงไปผิด (ต้นเหตุยอดลูกหนี้ค้างผิด)
+   → อ่านทีละหน้าจนหมด · build ต้องคืน query ใหม่ทุกครั้ง และมี order คอลัมน์ที่ไม่ซ้ำ (หน้าไม่เลื่อน) */
+async function _selectAll(build,key){
+  /* 30 พ.ย.69 (Codex r6): อ่านแบบ keyset (key > ตัวสุดท้าย) แทน offset — มีแถวเพิ่ม/ลบระหว่างอ่านก็ไม่อ่านซ้ำ/ไม่ข้าม
+     build() ต้องคืน query ใหม่ทุกครั้ง (ไม่ต้องใส่ order) · key = คอลัมน์ไม่ซ้ำ (ค่าเริ่ม order_no) */
+  key=key||"order_no";
+  var out=[], step=1000, last=null;
+  for(;;){
+    var q=build(); if(last!==null) q=q.gt(key,last);
+    var r=await q.order(key).limit(step);
+    if(r.error) return {data:null,error:r.error};
+    var d=r.data||[]; out=out.concat(d);
+    if(d.length<step) break;
+    last=d[d.length-1][key];
+  }
+  return {data:out,error:null};
+}
 /* ---------- upsert (fetch-merge) ---------- */
 async function upsertOrders(list){
   if(!list.length) return {n:0};
@@ -488,48 +506,78 @@ async function _billsByNo(nos){
   }
   return out;
 }
-async function _recomputeBill(id){
-  var r=await sb.from("rev_credit_payments").select("amount").eq("bill_id",id);
-  var paid=(r.data||[]).reduce(function(s,p){return s+num(p.amount);},0);
-  var b=await sb.from("rev_credit_bills").select("total_amount").eq("id",id).single();
-  var tot=num(b.data&&b.data.total_amount);
-  var st= paid>=tot-0.01 ? "paid" : (paid>0.01?"partial":"open");
-  await sb.from("rev_credit_bills").update({paid_amount:r2(paid),status:st}).eq("id",id);
-  return {paid:r2(paid),total:r2(tot),status:st};
+/* ยอดบิลจาก ACC (ตาราง acc_bills อ่านตรงไม่ได้ → ฟังก์ชัน rev_shopee_acc_totals เฉพาะเจ้าของ/การเงิน)
+   ถ้าฟังก์ชันยังไม่ขึ้นฐาน/เรียกไม่ได้ → คืน null = ใช้ยอดจากออเดอร์แบบเดิม (ไม่ล้มทั้งรอบ) */
+async function _accTotals(nos){
+  var out={};
+  for(var i=0;i<nos.length;i+=200){
+    var r=await sb.rpc("rev_shopee_acc_totals",{p_bills:nos.slice(i,i+200)});
+    if(r.error){ console.warn("rev_shopee_acc_totals",r.error); return null; }
+    (r.data||[]).forEach(function(x){ out[x.doc_no]={total:num(x.grand_total),cancel:!!x.is_cancel}; });
+  }
+  return out;
 }
+var SHOPEE_ACC_DIFF=[], SHOPEE_ACC_ERR=false, SHOPEE_ACC_HOLD={}; /* บิลที่ยอด ACC ≠ ผลรวมออเดอร์/ยกเลิก → ไม่ซิงก์เอง ให้คนดู · ERR = อ่าน ACC ไม่ได้ (โชว์ในการ์ดลูกหนี้) */
 /* สร้างบิลลูกหนี้ SHOPEE จาก acc-billing (shopee_orders) — Shopee เป็นเจ้าของเลขบิล/ยอดตัวจริง
    idempotent: สร้างเฉพาะเลขบิลที่ยังไม่มี + ซิงค์ยอดเฉพาะแถวที่ระบบนี้สร้างเอง (source=shopee-sync)
    ไม่แตะบิลที่ออกใบกำกับชื่อลูกค้าจริง หรือบิลที่มาจากแหล่งอื่น */
 async function ensureCreditBills(){
   if(!sbReady()) return {created:0,synced:0};
-  var r=await sb.from("shopee_orders").select("bill_no,bill_date,billed_amount").not("bill_no","is",null);
+  var r=await _selectAll(function(){ return sb.from("shopee_orders").select("order_no,bill_no,bill_date,billed_amount").not("bill_no","is",null); });
   if(r.error) throw new Error("อ่านออเดอร์ Shopee ไม่ได้: "+r.error.message);
   var agg={}; (r.data||[]).forEach(function(o){
     var k=o.bill_no; if(!agg[k]) agg[k]={bill_no:k,total:0,date:o.bill_date||null};
     agg[k].total=r2(agg[k].total+num(o.billed_amount));
     if(o.bill_date && (!agg[k].date || o.bill_date<agg[k].date)) agg[k].date=o.bill_date;
   });
-  var nos=Object.keys(agg); if(!nos.length) return {created:0,synced:0};
+  var nos=Object.keys(agg);
+  if(!nos.length){ SHOPEE_ACC_DIFF=[]; SHOPEE_ACC_ERR=false; SHOPEE_ACC_HOLD={}; return {created:0,synced:0}; }
   var existing=await _billsByNo(nos);
+  /* 30 พ.ย.69: ยอดบิลยึด ACC (acc_bills.grand_total) — เดิมยึดผลรวมออเดอร์จากไฟล์ จึงค้างยอดเก่าเมื่อบิลถูกแก้/เพิ่มออเดอร์ทีหลัง
+     กติกา: ACC มีบิล + ไม่ยกเลิก + ยอด ACC = ผลรวมออเดอร์ → ใช้ยอด ACC
+            ACC ≠ ผลรวมออเดอร์ หรือ ACC ยกเลิกบิล → ไม่สร้าง/ไม่แตะยอด (ขึ้นรายการให้คนดู ไม่สร้างหนี้ที่ Shopee จะไม่จ่าย)
+            ACC ยังไม่มีบิล (ยังไม่ซิงก์) / ฟังก์ชันอ่าน ACC ใช้ไม่ได้ → ใช้ผลรวมออเดอร์แบบเดิม (อ่านครบทุกหน้าแล้ว) + แจ้งในการ์ด */
+  var acc=await _accTotals(nos);
+  SHOPEE_ACC_DIFF=[]; SHOPEE_ACC_ERR=(acc===null); SHOPEE_ACC_HOLD={};
   var toInsert=[], toSync=[], created=0, synced=0;
   nos.forEach(function(k){
-    var a=agg[k], ex=existing[k];
+    var a=agg[k], ex=existing[k], ac=acc&&acc[k], want=a.total;
+    if(ac){
+      if(!ac.cancel && Math.abs(ac.total-a.total)<=0.01) want=r2(ac.total);
+      else {
+        SHOPEE_ACC_DIFF.push({bill_no:k,acc:r2(ac.total),orders:a.total,cancel:ac.cancel,cur:ex?r2(num(ex.total_amount)):null});
+        SHOPEE_ACC_HOLD[k]=true; /* autoPostCredit/reconcile ข้ามบิลนี้จนกว่าคนดู */
+        return; /* ไม่สร้างบิลใหม่ และไม่เปลี่ยนยอดบิลเดิม */
+      }
+    }
     if(!ex){
       toInsert.push({source_key:"SHOPEE-SYNC-"+k, bill_no:k, customer:"SHOPEE", bill_date:a.date||todayISO(),
-        total_amount:a.total, paid_amount:0, status:"open", source:"shopee-sync",
+        total_amount:want, paid_amount:0, status:"open", source:"shopee-sync",
         note:"สร้างจากโปรแกรม Shopee (acc-billing)", created_by:"shopee-sync"});
-    } else if(ex.source==="shopee-sync" && Math.abs(num(ex.total_amount)-a.total)>0.01){
-      toSync.push({id:ex.id,total:a.total});
+    } else if(ex.source==="shopee-sync" && Math.abs(num(ex.total_amount)-want)>0.01){
+      toSync.push({id:ex.id,total:want,bill_no:k});
     }
   });
-  for(var i=0;i<toInsert.length;i+=100){
-    var ins=await sb.from("rev_credit_bills").upsert(toInsert.slice(i,i+100),{onConflict:"source_key",ignoreDuplicates:true});
-    if(ins.error) throw new Error("สร้างบิล Shopee ไม่ได้: "+ins.error.message);
-    created+=toInsert.slice(i,i+100).length;
+  /* 1 ธ.ค.69 (Codex r12): สร้างบิลใหม่ผ่านฐาน — ฐานคิดยอดเองใต้กุญแจรายบิล (ไม่ใช้ยอดที่หน้าเว็บอ่าน) */
+  for(var i=0;i<toInsert.length;i++){
+    var cb=await sb.rpc("rev_shopee_ensure_bill",{p_bill_no:toInsert[i].bill_no});
+    if(cb.error) throw new Error("สร้างบิล Shopee "+toInsert[i].bill_no+" ไม่ได้: "+cb.error.message);
+    if(cb.data && cb.data.status==="created") created++;
+    else if(cb.data && cb.data.status==="diff"){
+      var bn0=toInsert[i].bill_no;
+      if(!SHOPEE_ACC_HOLD[bn0]){ SHOPEE_ACC_HOLD[bn0]=true; SHOPEE_ACC_DIFF.push({bill_no:bn0,acc:r2(num(cb.data.acc)),orders:r2(num(cb.data.orders)),cancel:!!cb.data.cancel,cur:null}); }
+    }
   }
   for(var j=0;j<toSync.length;j++){
-    var u=await sb.from("rev_credit_bills").update({total_amount:toSync[j].total}).eq("id",toSync[j].id);
-    if(!u.error){ synced++; await _recomputeBill(toSync[j].id); }
+    /* ซิงก์ยอด + คำนวณยอดจ่าย/สถานะใหม่ ในฐานใต้ล็อกบิล (เดิม update แล้วเงียบถ้าพัง → ยอดค้าง) */
+    /* ฐานคิดยอดซ้ำเองจากภาพเดียวกัน (ผลรวมออเดอร์ + ACC) — หน้าเว็บอ่านพลาดก็ไม่ทำยอดผิด */
+    var u=await sb.rpc("rev_shopee_set_total",{p_bill_id:toSync[j].id});
+    if(u.error) throw new Error("ซิงก์ยอดบิลตาม ACC ไม่ได้: "+u.error.message);
+    if(u.data && u.data.status==="synced") synced++;
+    else if(u.data && u.data.status==="diff"){ /* ฐานเห็นว่า ACC ≠ ออเดอร์/ยกเลิก (ข้อมูลเปลี่ยนหลังหน้าเว็บอ่าน) → ขึ้นรายการ + พัก */
+      var bn=toSync[j].bill_no;
+      if(bn && !SHOPEE_ACC_HOLD[bn]){ SHOPEE_ACC_HOLD[bn]=true; SHOPEE_ACC_DIFF.push({bill_no:bn,acc:r2(num(u.data.acc)),orders:r2(num(u.data.orders)),cancel:!!u.data.cancel,cur:null}); }
+    }
   }
   return {created:created,synced:synced};
 }
@@ -540,10 +588,14 @@ function _oSig(orders){
   var h=5381; for(var i=0;i<s.length;i++){ h=((h*33)^s.charCodeAt(i))>>>0; }
   return ("00000000"+h.toString(16)).slice(-8);
 }
-/* ตัดชำระอัตโนมัติ — คืน {posted:[], waiting:[], nobill:[], skipped:[]} */
+/* ตัดชำระอัตโนมัติ — คืน {posted:[], waiting:[], nobill:[], skipped:[]}
+   30 พ.ย.69: การลงเงินย้ายไปทำในฐาน rev_shopee_post_batch (ครั้งเดียวจบ ใต้ล็อกบิล):
+   ตรวจชุดซ้ำ → จองออเดอร์ → คิดยอดค้างสด → ลงรับชำระ + ค่าธรรมเนียม → ติ๊กออเดอร์ → คำนวณยอดบิล
+   พังกลางทาง = ยกเลิกทั้งหมด · 2 เครื่อง/2 แท็บพร้อมกัน = ต่อคิวที่ล็อกบิล → ไม่ลงซ้ำ
+   หน้าเว็บทำแค่: จัดกลุ่มออเดอร์ต่อบิล + ทำลายเซ็นชุด (ชื่อ batch เดิม) + ข้ามบิลที่ ACC ไม่ตรง/ยกเลิก */
 async function autoPostCredit(){
   if(!sbReady()) return null;
-  var r=await sb.from("shopee_orders").select("*").eq("paid",true).eq("credit_posted",false);
+  var r=await _selectAll(function(){ return sb.from("shopee_orders").select("*").eq("paid",true).eq("credit_posted",false); });
   if(r.error) throw new Error(r.error.message);
   var pend=r.data||[];
   var nobill=pend.filter(function(o){ return !o.bill_no; });
@@ -551,133 +603,67 @@ async function autoPostCredit(){
   var res={posted:[],waiting:[],nobill:nobill,skipped:[]};
   if(!work.length) return res;
 
-  // จัดกลุ่มตามเลขบิล
   var g={}; work.forEach(function(o){ (g[o.bill_no]=g[o.bill_no]||[]).push(o); });
   var nos=Object.keys(g);
   var bills=await _billsByNo(nos);
 
-  // ต้องรู้ว่าบิลนั้นมีออเดอร์ทั้งหมดกี่ตัว/จ่ายครบยัง
-  var ra=await sb.from("shopee_orders").select("order_no,bill_no,paid,billed_amount").in("bill_no",nos);
-  if(ra.error) throw new Error(ra.error.message);
-  var allByBill={}; (ra.data||[]).forEach(function(o){ (allByBill[o.bill_no]=allByBill[o.bill_no]||[]).push(o); });
-
   for(var i=0;i<nos.length;i++){
     var bno=nos[i], orders=g[bno], bill=bills[bno];
     if(!bill){ res.waiting.push({bill_no:bno,n:orders.length,why:"ยังไม่มีบิลนี้ในหน้าลูกหนี้"}); continue; }
-
-    var paidNow0=num(bill.paid_amount), totNow0=num(bill.total_amount);
-    var rem=r2(totNow0-paidNow0);
-    if(rem<=0.01){ // บิลปิดแล้ว — ไม่ตัดซ้ำ
-      var skipAmt=r2(orders.reduce(function(s,o){ return s+num(o.billed_amount); },0));
-      var over=r2(paidNow0-totNow0);
-      res.skipped.push({bill_no:bno,n:orders.length,amount:skipAmt,over:over,
-        why: over>0.01 ? "บิลถูกตัดชำระเกินยอด "+fmt(over)+" — ยังไม่ได้ลงเงินของออเดอร์ชุดนี้" : "บิลชำระครบอยู่แล้ว"});
-      // จ่ายเกิน = ห้ามติ๊กปิดออเดอร์เงียบๆ ต้องให้คนเข้ามาดูก่อน
-      if(over>0.01) continue;
-      await _markPosted(orders,"already-paid"); continue;
+    if(SHOPEE_ACC_HOLD[bno]){ res.waiting.push({bill_no:bno,n:orders.length,why:"ยอด ACC ≠ ออเดอร์ หรือ ACC ยกเลิกบิล — รอคนดูก่อน"}); continue; }
+    if(orders.length>2000){ res.waiting.push({bill_no:bno,n:orders.length,why:"ออเดอร์ค้างในบิลเดียวเกิน 2,000 — ต้องให้คนดู"}); continue; }
+    var rp=await sb.rpc("rev_shopee_post_batch",{p_bill_id:bill.id,p_orders:orders.map(function(o){return o.order_no;}),p_sig:_oSig(orders)});
+    if(rp.error) throw new Error("ตัดบิล "+bno+" ไม่ได้: "+rp.error.message);
+    var x=rp.data||{}, st=x.status;
+    if(st==="posted") res.posted.push({bill_no:bno,n:orders.length,give:num(x.give),fee:num(x.fee),net:num(x.net),status:x.bill_status,rem:r2(num(x.total)-num(x.paid))});
+    else if(st==="already") res.skipped.push({bill_no:bno,why:"ลงรอบนี้ไปแล้ว (ซ่อมส่วนที่ขาดให้แล้ว)"});
+    else if(st==="closed") res.skipped.push({bill_no:bno,n:orders.length,why:"บิลชำระครบอยู่แล้ว"});
+    else if(st==="overpaid") res.skipped.push({bill_no:bno,n:num(x.n),amount:num(x.amount),over:num(x.over),why:"บิลถูกตัดชำระเกินยอด "+fmt(x.over)+" — ยังไม่ได้ลงเงินของออเดอร์ชุดนี้"});
+    else if(st==="taken") res.waiting.push({bill_no:bno,n:orders.length,why:"มีออเดอร์ในชุดถูกลงไปแล้ว (อีกเครื่อง/อีกรอบ) — รอบหน้าจะทำต่อ"});
+    else if(st==="hold"){
+      var why={"acc-cancel":"ACC ยกเลิกบิลแล้ว","acc-diff":"ยอด ACC ≠ ผลรวมออเดอร์","total-diff":"ยอดบิลลูกหนี้ ≠ ผลรวมออเดอร์/ACC","no-orders":"ไม่พบออเดอร์ของบิล","batch-conflict":"มีรายการรับชำระชื่อชุดเดียวกันอยู่แล้วแต่ออเดอร์ไม่ตรง","fee-conflict":"มีค่าธรรมเนียมชื่อชุดเดียวกันอยู่แล้วแต่ไม่มีรายการรับชำระคู่กัน"}[x.why]||String(x.why);
+      res.waiting.push({bill_no:bno,n:orders.length,why:why+" — ฐานพักไว้ ไม่ลงเงิน รอคนดู"});
     }
-    var all=allByBill[bno]||[];
-    var allPaid=all.length>0 && all.every(function(o){ return !!o.paid; });
-    var billedPaid=r2(orders.reduce(function(s,o){ return s+num(o.billed_amount); },0));
-    var give = allPaid ? rem : r2(Math.min(billedPaid,rem));
-    if(give<=0.01){ res.waiting.push({bill_no:bno,n:orders.length,why:"ยอดตัดเป็นศูนย์ (ตรวจ billed_amount)"}); continue; }
-
-    var netRecv=r2(orders.reduce(function(s,o){ return s+num(o.payout_net); },0));
-    var feeAmt =r2(Math.abs(orders.reduce(function(s,o){ return s+num(o.payout_fee); },0)));
-    var payDate=orders.map(function(o){return o.payout_date;}).filter(Boolean).sort().pop()||todayISO();
-    var sig=_oSig(orders);
-    var batch="SHOPEE-"+bno+"-"+payDate+"-"+sig;
-
-    // กันซ้ำระดับ batch = "ชุดออเดอร์นี้เคยลงไปแล้วหรือยัง" (batch ผูกลายเซ็นชุดออเดอร์
-    // จึงไม่ชนกับ payout ก้อนอื่นของบิลเดียว/วันเดียว — กันเคสยอดหาย 984)
-    var dup=await sb.from("rev_credit_payments").select("id").eq("batch_ref",batch).limit(1);
-    if(dup.data&&dup.data.length){ await _markPosted(orders,batch); res.skipped.push({bill_no:bno,why:"ลงรอบนี้ไปแล้ว"}); continue; }
-
-    var ins=await sb.from("rev_credit_payments").insert([{
-      bill_id:bill.id, pay_date:payDate, amount:give, method:CREDIT_METHOD,
-      ref:"Shopee payout "+beDate(payDate)+" · "+orders.length+" ออเดอร์ · รับจริง "+fmt(netRecv)+" · ค่าธรรมเนียม "+fmt(feeAmt),
-      batch_ref:batch, confirmed_by:"shopee-auto"
-    }]);
-    if(ins.error) throw new Error("ตัดบิล "+bno+" ไม่ได้: "+ins.error.message);
-
-    if(feeAmt>0.01){
-      var fref="shopee-fee-"+bno+"-"+payDate+"-"+sig;
-      var fd=await sb.from("rev_expenses").select("id").eq("ref",fref).limit(1);
-      if(!(fd.data&&fd.data.length)){
-        var ex=await sb.from("rev_expenses").insert([{
-          exp_date:payDate, category:"ค่าธรรมเนียม Shopee",
-          description:"ค่าธรรมเนียม Shopee บิล "+bno+" ("+orders.length+" ออเดอร์) · รับจริง "+fmt(netRecv),
-          amount:feeAmt, source:"shopee-auto", ref:fref, is_cogs:true, created_by:"shopee-auto"
-        }]);
-        if(ex.error) throw new Error("ลงค่าธรรมเนียมบิล "+bno+" ไม่ได้: "+ex.error.message);
-      }
-    }
-    var after=await _recomputeBill(bill.id);
-    await _markPosted(orders,batch);
-    res.posted.push({bill_no:bno,n:orders.length,give:give,fee:feeAmt,net:netRecv,status:after.status,rem:r2(after.total-after.paid)});
+    else if(st==="zero") res.waiting.push({bill_no:bno,n:orders.length,why:"ยอดตัดเป็นศูนย์ (ตรวจ billed_amount)"});
+    else res.waiting.push({bill_no:bno,n:orders.length,why:"ข้อมูลออเดอร์ไม่ตรงกับฐาน ("+esc(String(st))+") — รอบหน้าจะลองใหม่"});
   }
   return res;
 }
-async function _markPosted(orders,batch){
-  var nos=orders.map(function(o){return o.order_no;});
-  for(var i=0;i<nos.length;i+=100){
-    await sb.from("shopee_orders").update({credit_posted:true,credit_batch:batch,credit_posted_at:new Date().toISOString()}).in("order_no",nos.slice(i,i+100));
-  }
-}
-/* ตาข่ายกันพลาด (self-heal): ไล่ทุกบิล shopee-sync เทียบยอดที่ "ควรจ่ายแล้ว"
-   (Σ billed ของออเดอร์ที่ Shopee จ่ายแล้ว, ปิดพอดีถ้าจ่ายครบ) กับ paid_amount ที่บันทึกจริง
-   ถ้าน้อยกว่า = มีออเดอร์ที่ถูกติ๊ก posted แต่ยอดไม่เข้า → ลงรายการเติมให้ครบ แล้ว recompute
-   idempotent เพราะเติมเฉพาะ "ส่วนที่ขาด" — รอบต่อไปขาด=0 จะไม่ทำอะไร */
+/* ตาข่ายกันพลาด (self-heal): บิล shopee-sync ที่ออเดอร์ติ๊กลงแล้วแต่ยอดจ่ายไม่ถึง → ให้ฐานเติมส่วนที่ขาด
+   (rev_shopee_recon_fill ล็อกบิลเดียวกับการลงเงิน คำนวณจากยอดสด → ไม่แข่ง/ไม่เติมเกิน)
+   หน้าเว็บคัดเฉพาะบิลที่น่าจะขาด เพื่อไม่ต้องเรียกฐานทุกบิล */
 async function reconcileShopeeBills(){
   if(!sbReady()) return {fixed:0,amount:0};
-  var r=await sb.from("shopee_orders").select("bill_no,paid,billed_amount,payout_date").not("bill_no","is",null);
+  var r=await _selectAll(function(){ return sb.from("shopee_orders").select("order_no,bill_no,paid,credit_posted,billed_amount").not("bill_no","is",null); });
   if(r.error) throw new Error(r.error.message);
   var byBill={};
   (r.data||[]).forEach(function(o){
-    var k=o.bill_no; if(!byBill[k]) byBill[k]={all:[],paid:[]};
-    byBill[k].all.push(o); if(o.paid) byBill[k].paid.push(o);
+    var k=o.bill_no; if(!byBill[k]) byBill[k]={n:0,done:0,billed:0};
+    byBill[k].n++; if(o.paid&&o.credit_posted){ byBill[k].done++; byBill[k].billed=r2(byBill[k].billed+num(o.billed_amount)); }
   });
   var nos=Object.keys(byBill); if(!nos.length) return {fixed:0,amount:0};
   var bills=await _billsByNo(nos);
   var fixed=0, total=0;
   for(var i=0;i<nos.length;i++){
-    var bno=nos[i], b=bills[bno];
-    if(!b || b.source!=="shopee-sync") continue; // แตะเฉพาะบิลที่โปรแกรม Shopee ดูแลเอง
-    var grp=byBill[bno];
-    var allPaid=grp.all.length>0 && grp.all.every(function(o){return !!o.paid;});
-    var billedPaid=r2(grp.paid.reduce(function(s,o){return s+num(o.billed_amount);},0));
+    var bno=nos[i], b=bills[bno], grp=byBill[bno];
+    if(!b || b.source!=="shopee-sync" || !grp.done) continue;
+    if(SHOPEE_ACC_HOLD[bno]) continue; // ยอด ACC ≠ ออเดอร์/ยกเลิก → รอคนดู
     var tot=num(b.total_amount);
-    var expected=allPaid ? r2(tot) : r2(Math.min(billedPaid,tot));
-    var short=r2(expected-num(b.paid_amount));
-    if(short>0.01){
-      /* ⚠️ paid_amount ที่อ่านมาเป็นสแนปช็อต — ถ้ามี creditSync อีกรอบ/อีกแท็บเพิ่งตัดชำระไป
-         จะเติมทับจนจ่ายเกิน (เคส KM6907-0994 ซ้ำ 7,168 เมื่อ 27ก.ค.69)
-         → อ่านยอดจ่ายสดจาก rev_credit_payments อีกครั้ง แล้วห้ามเติมเกินยอดบิลเด็ดขาด */
-      var fr=await sb.from("rev_credit_payments").select("amount").eq("bill_id",b.id);
-      if(fr.error) throw new Error("อ่านยอดจ่ายบิล "+bno+" ไม่ได้: "+fr.error.message);
-      var paidLive=r2((fr.data||[]).reduce(function(s,p){ return s+num(p.amount); },0));
-      short=r2(Math.min(expected-paidLive, tot-paidLive));
-      if(short<=0.01) continue;
-      var payDate=grp.paid.map(function(o){return o.payout_date;}).filter(Boolean).sort().pop()||todayISO();
-      var ins=await sb.from("rev_credit_payments").insert([{
-        bill_id:b.id, pay_date:payDate, amount:short, method:CREDIT_METHOD,
-        ref:"Shopee เติมยอดที่ตกหล่น (ระบบตรวจสอบยอดคงเหลืออัตโนมัติ)",
-        batch_ref:"SHOPEE-RECON-"+bno+"-"+payDate, confirmed_by:"shopee-reconcile"
-      }]);
-      if(ins.error) throw new Error("เติมยอดบิล "+bno+" ไม่ได้: "+ins.error.message);
-      await _recomputeBill(b.id);
-      fixed++; total=r2(total+short);
-    }
+    var expected = grp.done===grp.n ? tot : Math.min(grp.billed,tot);
+    if(r2(expected-num(b.paid_amount))<=0.01) continue; // สแนปช็อตบอกว่าไม่ขาด → ไม่ต้องถามฐาน
+    var rf=await sb.rpc("rev_shopee_recon_fill",{p_bill_id:b.id});
+    if(rf.error) throw new Error("เติมยอดบิล "+bno+" ไม่ได้: "+rf.error.message);
+    if(rf.data && rf.data.status==="filled"){ fixed++; total=r2(total+num(rf.data.amount)); }
   }
   return {fixed:fixed,amount:total};
 }
 /* ตรวจว่ายอด 2 โปรแกรมตรงกันไหม */
 async function creditCheck(){
-  var ro=await sb.from("shopee_orders").select("bill_no,paid,billed_amount").not("bill_no","is",null);
+  var ro=await _selectAll(function(){ return sb.from("shopee_orders").select("order_no,bill_no,paid,billed_amount").not("bill_no","is",null); });
   if(ro.error) throw new Error(ro.error.message);
   var unpaidByBill={},seen={}; (ro.data||[]).forEach(function(o){ seen[o.bill_no]=1; if(!o.paid) unpaidByBill[o.bill_no]=r2((unpaidByBill[o.bill_no]||0)+num(o.billed_amount)); });
   // บิลของ SHOPEE = ชื่อลูกค้าเป็น shopee หรือ เลขบิลตรงกับออเดอร์ Shopee (เคสออกใบกำกับชื่อลูกค้าจริง)
-  var rb=await sb.from("rev_credit_bills").select("bill_no,customer,total_amount,paid_amount,status").ilike("customer","%shop%");
+  var rb=await _selectAll(function(){ return sb.from("rev_credit_bills").select("id,bill_no,customer,total_amount,paid_amount,status").ilike("customer","%shop%"); },"id");
   if(rb.error) throw new Error(rb.error.message);
   var bills=rb.data||[], have={}; bills.forEach(function(b){ have[b.bill_no]=1; });
   var nos=Object.keys(seen).filter(function(n){ return !have[n]; });
@@ -694,8 +680,39 @@ async function creditCheck(){
   }).filter(function(x){ return x.cred>0.01||x.shop>0.01; });
   return {credRem:credRem,shopRem:shopRem,diff:r2(credRem-shopRem),rows:rows};
 }
-/* เรียกอัตโนมัติหลังนำเข้าไฟล์ (และปุ่มตรวจเดี๋ยวนี้) */
-async function creditSync(manual){
+/* เรียกอัตโนมัติหลังนำเข้าไฟล์ (และปุ่มตรวจเดี๋ยวนี้)
+   🔒 30 พ.ย.69 กันรันซ้อน (เคสลงเงินซ้ำ 18 บิล 30/11 · 2 บิล 12/9 · 8/8):
+   - ในหน้าเดียว: ระหว่างรันอยู่ ถ้ามีคนเรียกอีก (กดปุ่มซ้ำ/อัปโหลดไฟล์ระหว่างรอบเปิดหน้า) → ไม่รันซ้อน
+     แต่จองไว้ 1 รอบ รันต่อทันทีหลังรอบแรกจบ (ออเดอร์จากไฟล์ใหม่จะไม่ตกหล่น)
+   - ข้ามแท็บ/หน้าต่างในเครื่องเดียว: navigator.locks ชื่อเดียวกัน → แท็บที่สองรอจนแท็บแรกเสร็จ
+   - ด่านสุดท้ายอยู่ที่ฐาน: unique batch_ref 'SHOPEE-%' (ข้ามเครื่องก็กันได้) */
+var _creditRun=null, _creditAgain=false, _creditAgainManual=false;
+function creditSync(manual){
+  if(_creditRun){ _creditAgain=true; _creditAgainManual=_creditAgainManual||!!manual; return _creditRun; }
+  _creditRun=(async function(){
+    try{
+      var m=!!manual;
+      do{
+        _creditAgain=false;
+        await _creditLocked(m);
+        m=_creditAgainManual; _creditAgainManual=false;
+      }while(_creditAgain);
+    } finally { _creditRun=null; }
+  })();
+  return _creditRun;
+}
+async function _creditLocked(manual){
+  if(!(navigator.locks && navigator.locks.request)) return _creditSyncOnce(manual);
+  var ran=false;
+  await navigator.locks.request("kmmh-shopee-credit",{ifAvailable:true},async function(lk){
+    if(!lk) return; ran=true; await _creditSyncOnce(manual);
+  });
+  if(ran) return;
+  var box=document.getElementById("creditBox");
+  if(box) box.innerHTML='<span class="muted">⏳ อีกแท็บกำลังตัดชำระอยู่ — รอให้เสร็จก่อน…</span>';
+  await navigator.locks.request("kmmh-shopee-credit",async function(){ await _creditSyncOnce(manual); });
+}
+async function _creditSyncOnce(manual){
   var box=document.getElementById("creditBox"), msg=document.getElementById("creditMsg");
   document.getElementById("creditCard").classList.remove("hide");
   if(box) box.innerHTML='<span class="muted">กำลังตรวจ…</span>';
@@ -744,6 +761,9 @@ async function creditRender(res){
     var over=(res.skipped||[]).filter(function(x){ return num(x.over)>0.01; });
     if(over.length) h+='<div class="errbox" style="margin-top:8px">⚠️ <b>บิลถูกตัดชำระเกินยอด '+over.length+' ใบ</b> — ออเดอร์ของบิลเหล่านี้ยังไม่ได้ลงเงิน/ค่าธรรมเนียม ต้องตรวจก่อน:<br>'+over.map(function(x){return esc(x.bill_no)+" (เกิน "+fmt(x.over)+" · ออเดอร์ค้าง "+x.n+" รายการ "+fmt(x.amount)+")";}).join("<br>")+'</div>';
   }
+  if(SHOPEE_ACC_DIFF.length) h+='<div class="note" style="margin-top:8px">🔎 <b>ยอดบิลใน ACC ไม่เท่าผลรวมออเดอร์ '+SHOPEE_ACC_DIFF.length+' ใบ</b> — ระบบไม่เปลี่ยนยอดลูกหนี้ให้เอง ต้องดูก่อน:<br>'+
+    SHOPEE_ACC_DIFF.map(function(x){ return esc(x.bill_no)+" ("+(x.cancel?"ACC ยกเลิกบิลแล้ว":"ACC "+fmt(x.acc))+" · ออเดอร์ "+fmt(x.orders)+(x.cur!=null?" · ลูกหนี้ตอนนี้ "+fmt(x.cur):" · ยังไม่สร้างบิลลูกหนี้")+")"; }).join("<br>")+'</div>';
+  if(SHOPEE_ACC_ERR) h+='<div class="note" style="margin-top:8px">⚠ อ่านยอดบิลจาก ACC ไม่ได้รอบนี้ — ยอดบิลลูกหนี้ใช้ผลรวมออเดอร์แทน (แบบเดิม)</div>';
   box.innerHTML=h;
 }
 
@@ -751,7 +771,8 @@ async function creditRender(res){
 var ALL=[],COSTS=[],CURTAB="pay";
 async function reload(){
   if(!sbReady()) return;
-  var r=await sb.from("shopee_orders").select("*").order("order_date",{ascending:false});
+  var r=await _selectAll(function(){ return sb.from("shopee_orders").select("*"); });
+  if(!r.error) r.data.sort(function(a,b){ var x=String(b.order_date||""), y=String(a.order_date||""); return x<y?-1:x>y?1:0; }); /* ใหม่สุดก่อน (เหมือนเดิม) */
   if(r.error){ document.getElementById("upMsg").innerHTML='<div class="errbox">โหลดข้อมูลไม่ได้: '+esc(r.error.message)+'</div>'; return; }
   ALL=r.data||[];
   var rc=await sb.from("shopee_costs").select("*"); COSTS=(rc&&rc.data)||[];

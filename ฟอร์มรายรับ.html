@@ -646,7 +646,7 @@ document.getElementById('chqCancel').onclick=()=>closeChq(false);
    อ้างแถวด้วยตัวแถวเอง (ไม่ใช่เลขแถว) ตลอดการลาก — หน้าถูกวาดใหม่ระหว่างลาก/ช่องที่พิมพ์ค้าง ไม่ย้ายผิดแถว */
 /* r3: แท็บบิลเก่า (oldc/oldx) ไม่เปิดย้ายแถว — ตัวตัดบิลเก่าอัตโนมัติ (RevCut.formOldPick) จับเงินตามลำดับแถว บิลยอดเท่ากันแย่งเงินก้อนเดียว ลำดับเปลี่ยน = ใบที่ถูกตัดเปลี่ยน
    ฟอร์มที่ส่งแล้วย้ายไม่ได้ (ทุกบทบาท) — บันทึกใหม่ทำให้หน้าตรวจรายได้ต้องยืนยันวันซ้ำ/คำอนุมัติรอตัดถูกพัก ทั้งที่รายการไม่เปลี่ยน */
-const MOVE_KEYS=['rcash','scash','xfer','chqd','credit','upk'];
+const MOVE_KEYS=['rcash','scash','xfer','chqd','credit','oldc','oldx','upk']; /* 4 ธ.ค.69 + บิลเก่า (oldc/oldx) — ตัดบิลเก่าอัตโนมัติไม่ขึ้นกับลำดับแถวแล้ว (cutbill v0.11.1) */
 const mvOpen=()=>canEdit()&&(TRIAL||ROW.status!=='submitted');
 const mvHint=k=>MOVE_KEYS.includes(k)&&mvOpen()?' · <b>ย้ายแถว</b>: กดค้างที่ ⇅ หน้าเลขแถวแล้วลากขึ้น/ลง (มือถือกด ▲▼ ได้ · คีย์บอร์ด Alt+↑/↓)':'';
 function moveWhy(k){

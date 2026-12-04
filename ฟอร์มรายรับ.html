@@ -108,6 +108,19 @@ table.entry{width:100%;border-collapse:collapse;font-size:.92rem}
 table.entry th{text-align:left;font-size:.78rem;font-weight:600;color:var(--muted);letter-spacing:.02em;padding:4px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
 table.entry td{padding:3px 6px;border-bottom:1px solid var(--soft);vertical-align:middle}
 table.entry td.no{color:var(--muted);width:2.2em;text-align:right;font-size:.8rem}
+/* 4 ธ.ค.69 ลากสลับลำดับแถว (แบบ FlowAccount) · ที่จับ ⇅ ซ้ายเลขแถว · จอสัมผัสมีปุ่ม ▲▼ เพิ่ม */
+table.entry td.mvc{white-space:nowrap;width:auto}
+.mvh{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;display:inline-block;padding:2px 3px;margin-right:2px;color:var(--muted);opacity:.35;font-size:.95rem}
+table.entry tr:hover .mvh{opacity:1;color:var(--accent)}
+.mvb{display:none}
+.mv{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:0 6px;font-size:.7rem;line-height:1.5;margin-left:3px;cursor:pointer}
+.mv:disabled{opacity:.3;cursor:default}
+@media (pointer:coarse){ .mvh{opacity:.8;font-size:1.15rem;padding:6px 4px} .mvb{display:inline-flex;flex-direction:column;gap:3px;vertical-align:middle} .mv{padding:3px 9px;font-size:.75rem} }
+body.mvdrag,body.mvdrag *{cursor:grabbing!important;user-select:none!important;-webkit-user-select:none!important}
+tr.mvsrc td{background:var(--accent-soft)!important;opacity:.75}
+.mvline{position:fixed;height:3px;background:var(--accent);border-radius:2px;z-index:50;pointer-events:none}
+@keyframes mvf{from{background:#fef3c7}to{background:transparent}}
+tr.mvflash td{animation:mvf 1.4s ease-out}
 table.entry input{width:100%;border:1px solid transparent;background:transparent;border-radius:6px;padding:5px 7px;min-width:0}
 table.entry input:hover{border-color:var(--line)}
 table.entry select{width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 6px;background:var(--paper);color:var(--ink);font:inherit}
@@ -391,6 +404,7 @@ function thErr(e){ const m=String((e&&e.message)||e||''); if(/row-level security
 let BADAMT={};
 let _chqBusy=false; const CHQ_TOK=new WeakMap(); let _chqSeq=0;
 async function loadDay(date){
+  if(DRAG) dragEnd(null,true); /* r2 (Codex r1 #2): เปลี่ยนวัน/โหลดใหม่ระหว่างลาก = ยกเลิกการลากก่อน */
   const tok=++_loadTok; _loadOk=false; _copyNote=''; BADAMT={}; CP_CNT={}; CP_ST=''; EXO={opts:null,bills:null,reqs:[],nRfPhoto:0,rfPhoto:null,dayLock:false,appr:{},err:''}; pkReset(); ['subOk','rsOk','cpOk'].forEach(id=>{ const so=document.getElementById(id); if(so) so.remove(); }); if(DATA.date) renderAll(); YYMM=date.slice(2,4)==='26'?String(+date.slice(0,4)+543).slice(2)+date.slice(5,7):'';
   document.getElementById('dTxt').textContent=''; setChip('syncChip','mute','กำลังโหลด…'); setChip('saveChip','mute','');
   try{
@@ -518,7 +532,7 @@ function renderTabs(R){
   document.getElementById('tabs').innerHTML=TABS.map(t=>{
     const lv=R.tabLevel[t.id]||'none';
     return `<button class="tab" role="tab" id="t_${t.id}" aria-selected="${t.id===cur}" data-t="${t.id}"><span class="dot ${lv}"></span>${t.label}${tabCount(t.id)!==''?`<span class="n">${tabCount(t.id)}</span>`:''}</button>`}).join('');
-  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{cur=b.dataset.t;renderAll()});
+  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{if(DRAG)return;cur=b.dataset.t;renderAll()}); /* ระหว่างลากย้ายแถว เปลี่ยนแท็บไม่ได้ (Codex rowdrag r3) */
 }
 /* ---------- rows ---------- */
 function rowsWithBlank(arr,blank){const a=arr.slice();const last=a[a.length-1];if(!last||Object.entries(last).some(([k,v])=>!CHQ_META.includes(k)&&k!=='ch'&&k!=='chan'&&v!==''&&v!=null&&v!==0))a.push({...blank});return a}
@@ -626,13 +640,97 @@ async function closeChq(save){
 document.getElementById('chqOk').onclick=()=>closeChq(true);
 document.getElementById('chqCancel').onclick=()=>closeChq(false);
 ['chqNo','chqBank','chqDate','chqKindCash','chqKindAcct'].forEach(id=>{ document.getElementById(id).onkeydown=e=>{ if(e.key==='Enter'&&!document.getElementById('chqOk').disabled){ e.preventDefault(); closeChq(true); } if(e.key==='Escape') closeChq(false); }; });
+/* ---------- ย้ายแถว: กดค้างที่ ⇅ แล้วลาก (คุณหลิงสั่ง 4 ธ.ค.69 แบบใบเสนอราคา FlowAccount · inbox 20261204-1017) ----------
+   เปลี่ยนแค่ลำดับในตาราง (ค่าทุกช่องตามแถวไปด้วย) → เลข # เรียงใหม่ ยอดรวมเท่าเดิม → บันทึกฟอร์มแบบเดียวกับแก้ช่องอื่น (สิทธิ์/ล็อกเดิม canEdit + ฐานกันอีกชั้น)
+   แท็บ อื่นๆ/คืนเงิน ไม่มี: เก็บแยกทีละแถวในตาราง rev_cash_other / rev_cash_refund (เรียงตามเลขรายการ) ไม่ใช่ลำดับในฟอร์ม
+   อ้างแถวด้วยตัวแถวเอง (ไม่ใช่เลขแถว) ตลอดการลาก — หน้าถูกวาดใหม่ระหว่างลาก/ช่องที่พิมพ์ค้าง ไม่ย้ายผิดแถว */
+/* r3: แท็บบิลเก่า (oldc/oldx) ไม่เปิดย้ายแถว — ตัวตัดบิลเก่าอัตโนมัติ (RevCut.formOldPick) จับเงินตามลำดับแถว บิลยอดเท่ากันแย่งเงินก้อนเดียว ลำดับเปลี่ยน = ใบที่ถูกตัดเปลี่ยน
+   ฟอร์มที่ส่งแล้วย้ายไม่ได้ (ทุกบทบาท) — บันทึกใหม่ทำให้หน้าตรวจรายได้ต้องยืนยันวันซ้ำ/คำอนุมัติรอตัดถูกพัก ทั้งที่รายการไม่เปลี่ยน */
+const MOVE_KEYS=['rcash','scash','xfer','chqd','credit','upk'];
+const mvOpen=()=>canEdit()&&(TRIAL||ROW.status!=='submitted');
+const mvHint=k=>MOVE_KEYS.includes(k)&&mvOpen()?' · <b>ย้ายแถว</b>: กดค้างที่ ⇅ หน้าเลขแถวแล้วลากขึ้น/ลง (มือถือกด ▲▼ ได้ · คีย์บอร์ด Alt+↑/↓)':'';
+function moveWhy(k){
+  if(!MOVE_KEYS.includes(k)) return 'ตารางนี้ย้ายแถวไม่ได้';
+  if(!canEdit()) return 'ฟอร์มนี้แก้ไม่ได้ — ย้ายแถวไม่ได้';
+  if(!mvOpen()) return 'ส่งฟอร์มแล้ว — ย้ายแถวไม่ได้';
+  if(DRAG) return 'กำลังลากแถวอยู่'; /* r3 (Codex r2 สูง): ห้ามย้ายซ้อนระหว่างลาก (จอยังไม่วาดใหม่) */
+  if(_chqBusy) return 'รออัปรูปเช็คเสร็จก่อน แล้วค่อยย้ายแถว';
+  if(chqCtx||depCtx) return 'ปิดหน้าต่างที่เปิดอยู่ก่อน แล้วค่อยย้ายแถว';
+  if(Object.keys(BADAMT).some(id=>id.startsWith(k+'_'))) return 'แก้ช่องยอดสีแดงในตารางนี้ก่อน แล้วค่อยย้ายแถว';
+  return ''; }
+function noCell(k,i){ const n=(S[k]||[]).length;
+  if(i>=n||n<2||!MOVE_KEYS.includes(k)||!mvOpen()) return `<td class="no">${i+1}</td>`;
+  return `<td class="no mvc"><span class="mvh" data-drag="${k}:${i}" title="กดค้างแล้วลากขึ้น/ลง เพื่อย้ายแถว">⇅</span><span>${i+1}</span><span class="mvb"><button type="button" class="mv" data-mv="${k}:${i}:-1"${i===0?' disabled':''} aria-label="ย้ายแถว ${i+1} ขึ้น">▲</button><button type="button" class="mv" data-mv="${k}:${i}:1"${i===n-1?' disabled':''} aria-label="ย้ายแถว ${i+1} ลง">▼</button></span></td>`; }
+/* ย้ายแถว row (ตัวแถว) ไปตำแหน่ง to (นับในตารางหลังเอาแถวนั้นออก) */
+function moveRow(k,row,to,anc){
+  const why=moveWhy(k); if(why){ setChip('saveChip','warn',why); renderAll(); return false; }
+  if(!row||!(S[k]||[]).includes(row)){ renderAll(); return false; }
+  /* ช่องที่พิมพ์ค้าง (ยังไม่ Enter) บันทึกก่อน — ยังอ้างเลขแถวเดิม จึงต้องทำก่อนย้าย · ยอดผิดรูปแบบ = ไม่ย้าย */
+  const ae=document.activeElement;
+  if(ae&&ae.tagName==='INPUT'&&ae.dataset&&ae.dataset.k&&ae.closest('#panes')&&ae.value!==ae.defaultValue){ if(commit(ae)===false) return false; }
+  /* r2 (Codex r1 #1): ปล่อยโฟกัส "ก่อน" สลับลำดับ — ช่องยังอ้างเลขแถวเดิม ถ้า blur ไปบันทึกอะไรก็ลงแถวถูก · หลังสลับไม่มีช่องไหนถือโฟกัส (renderAll คืนโฟกัสตาม id ที่มีเลขแถว จะตกแถวอื่น) */
+  const fe=document.activeElement; if(fe&&fe.closest&&fe.closest('#panes')) fe.blur();
+  if(Object.keys(BADAMT).some(id=>id.startsWith(k+'_'))){ renderAll(); return false; }
+  const a=S[k], cur=a.indexOf(row); if(cur<0||moveWhy(k)){ renderAll(); return false; }
+  /* r5 (Codex r4 กลาง): ตำแหน่งจากการลากอ้าง "แถวข้างเคียง" ไม่ใช่เลขแถว — การบันทึกช่องค้างข้างบนอาจลบแถวว่างทำให้เลขเลื่อน */
+  if(anc&&anc.step){ to=cur+anc.step; if(to<0||to>a.length-1){ renderAll(); return false; } } /* r6 (Codex r5 กลาง): ▲▼ / Alt+↑↓ = ขยับ 1 ช่องจากตำแหน่งหลังบันทึกช่องค้างแล้ว */
+  else if(anc){ const b=anc.before&&anc.before!==row?a.indexOf(anc.before):-1, f=anc.after&&anc.after!==row?a.indexOf(anc.after):-1;
+    if(b>=0) to=b>cur?b-1:b; else if(f>=0) to=f>cur?f:f+1; }
+  to=Math.max(0,Math.min(a.length-1,to)); if(to===cur){ renderAll(); return false; }
+  a.splice(cur,1); a.splice(to,0,row);
+  renderAll(); scheduleSave();
+  const h=document.querySelector(`#panes [data-drag="${k}:${to}"]`), tr=h&&h.closest('tr'); if(tr){ tr.classList.add('mvflash'); setTimeout(()=>tr.classList.remove('mvflash'),1500); }
+  return true; }
+let DRAG=null;
+function dragRows(k){ return [...document.querySelectorAll('#panes [data-drag]')].filter(h=>h.dataset.drag.split(':')[0]===k).map(h=>({i:+h.dataset.drag.split(':')[1],tr:h.closest('tr')})).filter(x=>x.tr); }
+function dragStart(e,h){
+  if(DRAG||(e.pointerType==='mouse'&&e.button!==0)) return;
+  e.preventDefault(); /* ไม่ย้ายโฟกัสออกจากช่องที่พิมพ์อยู่ (moveRow บันทึกให้ก่อนย้าย) */
+  const [k,s]=h.dataset.drag.split(':'), row=(S[k]||[])[+s];
+  const why=moveWhy(k); if(why){ setChip('saveChip','warn',why); return; }
+  if(!row) return;
+  const line=document.createElement('div'); line.className='mvline'; document.body.appendChild(line);
+  DRAG={k,row,to:+s,id:e.pointerId,y:e.clientY,line,tok:_loadTok,date:DATA.date,pend:false};
+  /* r2 (Codex r1 #4): จับ pointer ไว้ที่ตัวจับ (ปล่อยนอกหน้าต่างก็ยังได้ pointerup) · หลุดการจับโดยไม่มี pointerup = ยกเลิก */
+  try{ h.setPointerCapture(e.pointerId); }catch(_e){ dragEnd(null,true); return; } /* r4 (Codex r3 ต่ำ): จับ pointer ไม่ได้ = ไม่เริ่มลาก */
+  h.onlostpointercapture=ev=>{ if(DRAG&&ev.pointerId===DRAG.id) dragEnd(null,true); };
+  document.body.classList.add('mvdrag'); dragMark(); }
+function dragMark(){ const D=DRAG; if(!D) return;
+  const cur=(S[D.k]||[]).indexOf(D.row), L=dragRows(D.k); if(cur<0||!L.length) return;
+  const others=L.filter(x=>x.i!==cur); let to=0;
+  others.forEach(x=>{ const r=x.tr.getBoundingClientRect(); if(D.y>r.top+r.height/2) to++; });
+  D.to=to; D.before=to<others.length?(S[D.k]||[])[others[to].i]:null; D.after=to>0?(S[D.k]||[])[others[to-1].i]:null;
+  L.forEach(x=>x.tr.classList.toggle('mvsrc',x.i===cur));
+  const tb=L[0].tr.closest('table').getBoundingClientRect();
+  const y=to<others.length?others[to].tr.getBoundingClientRect().top:(others.length?others[others.length-1].tr.getBoundingClientRect().bottom:L[0].tr.getBoundingClientRect().bottom);
+  D.line.style.top=(y-1.5)+'px'; D.line.style.left=tb.left+'px'; D.line.style.width=tb.width+'px'; }
+function dragMove(e){ if(!DRAG||e.pointerId!==DRAG.id) return; e.preventDefault(); DRAG.y=e.clientY;
+  if(e.clientY<60) window.scrollBy(0,-16); else if(e.clientY>window.innerHeight-60) window.scrollBy(0,16);
+  dragMark(); }
+function dragEnd(e,cancel){ const D=DRAG; if(!D||(e&&e.pointerId!=null&&e.pointerId!==D.id)) return;
+  DRAG=null; D.line.remove(); document.body.classList.remove('mvdrag'); document.querySelectorAll('#panes tr.mvsrc').forEach(t=>t.classList.remove('mvsrc'));
+  const cur=(S[D.k]||[]).indexOf(D.row);
+  if(cancel||cur<0||D.tok!==_loadTok||D.date!==DATA.date||D.to===cur){ if(D.pend||cur<0) renderAll(); return; }
+  if(!moveRow(D.k,D.row,D.to,{before:D.before,after:D.after})&&D.pend) renderAll(); } /* r2 (Codex r1 #3): ย้ายไม่สำเร็จ ก็ยังวาดรอบที่พักไว้ */
+window.addEventListener('pointermove',dragMove,{passive:false});
+window.addEventListener('pointerup',e=>dragEnd(e,false));
+window.addEventListener('pointercancel',e=>dragEnd(e,true));
+/* ระหว่างลาก: Esc = ยกเลิก · ปุ่มอื่นทุกปุ่มไม่ทำงาน (กันพิมพ์/Enter/ลูกศร ลงช่องที่ยังอ้างเลขแถวเดิม · Codex r2 สูง) */
+window.addEventListener('keydown',e=>{ if(!DRAG) return; e.preventDefault(); e.stopPropagation(); if(e.key==='Escape') dragEnd(null,true); },true);
+window.addEventListener('beforeinput',e=>{ if(DRAG){ e.preventDefault(); e.stopPropagation(); } },true);
+window.addEventListener('blur',()=>{ if(DRAG) dragEnd(null,true); });
+/* r5 (Codex r4 สูง): ระหว่างลาก นิ้ว/เมาส์อื่นแตะ ติ๊ก หรือแก้ช่องไม่ได้ (ตารางยังเป็นภาพเดิม เลขแถวในช่องอาจไม่ตรงข้อมูล) */
+['pointerdown','mousedown','touchstart','click','dblclick','auxclick','contextmenu','change','input','paste','drop'].forEach(t=>window.addEventListener(t,e=>{
+  if(!DRAG||(e.pointerId!=null&&e.pointerId===DRAG.id&&t!=='pointerdown')) return;
+  if(t==='touchstart'&&e.touches&&e.touches.length<=1) return; /* นิ้วที่กำลังลากเอง */
+  if(e.cancelable) e.preventDefault(); e.stopImmediatePropagation(); },{capture:true,passive:false}));
 function paneBillAmt(key,title,hint,R){
   const rows=rowsWithBlank(S[key],{bill:'',amt:''});
   const tot=S[key].reduce((s,r)=>s+num(r.amt),0), cq=key==='oldx';
   /* 31 ต.ค.69 คุณหลิงสั่ง: บิลเก่าจ่ายได้ทั้ง K+ และกสิกร → แต่ละแถวเลือกบัญชีที่เงินเข้า (ch = kplus/ksk) หน้าตรวจรายได้เอาไปนับในช่อง K+/กสิกร ของวันนั้น */
   const oxT=k=>S.oldx.filter(r=>!r.chq&&r.ch===k).reduce((s,r)=>s+num(r.amt),0);
-  return `<div class="pane"><h2>${title}</h2><p class="hint">${hint}${hint?' · ':''}${cq?'เลือกช่อง "เข้าบัญชี" ทุกแถวว่าเงินเข้า K+ หรือกสิกร · ลูกค้าจ่ายด้วยเช็ค ติ๊กช่อง "เช็ค" แล้วกรอกข้อมูลเช็ค + แนบรูป (ไม่ต้องเลือกบัญชี) · ':''}Enter ไปช่องถัดไป · ลูกศร ↑↓←→ เลื่อนช่องเหมือน Excel</p><div class="tblwrap"><table class="entry"><thead><tr><th>#</th><th>เลขบิล</th>${key==='scash'?'<th class="depc">มัดจำ</th>':''}<th>ชื่อร้าน (จาก ACC)</th><th style="text-align:right">ยอดเงิน</th>${cq?'<th>เข้าบัญชี</th><th class="depc">เช็ค</th><th>รูปเช็ค</th>':''}<th>ตรวจ</th></tr></thead><tbody>
-  ${rows.map((r,i)=>`<tr><td class="no">${i+1}</td>${cq?billCell(key,i,r,R).replace('</td>',chqTag('oldx',i,r)+'</td>'):billCell(key,i,r,R)}<td style="width:9em">${amtInput(key,i,'amt',r.amt)}</td>${cq?oxChSel(i,r)+chqCells(i,r):''}${stCell(key,i,R)}</tr>`).join('')}
+  return `<div class="pane"><h2>${title}</h2><p class="hint">${hint}${hint?' · ':''}${cq?'เลือกช่อง "เข้าบัญชี" ทุกแถวว่าเงินเข้า K+ หรือกสิกร · ลูกค้าจ่ายด้วยเช็ค ติ๊กช่อง "เช็ค" แล้วกรอกข้อมูลเช็ค + แนบรูป (ไม่ต้องเลือกบัญชี) · ':''}Enter ไปช่องถัดไป · ลูกศร ↑↓←→ เลื่อนช่องเหมือน Excel${mvHint(key)}</p><div class="tblwrap"><table class="entry"><thead><tr><th>#</th><th>เลขบิล</th>${key==='scash'?'<th class="depc">มัดจำ</th>':''}<th>ชื่อร้าน (จาก ACC)</th><th style="text-align:right">ยอดเงิน</th>${cq?'<th>เข้าบัญชี</th><th class="depc">เช็ค</th><th>รูปเช็ค</th>':''}<th>ตรวจ</th></tr></thead><tbody>
+  ${rows.map((r,i)=>`<tr>${noCell(key,i)}${cq?billCell(key,i,r,R).replace('</td>',chqTag('oldx',i,r)+'</td>'):billCell(key,i,r,R)}<td style="width:9em">${amtInput(key,i,'amt',r.amt)}</td>${cq?oxChSel(i,r)+chqCells(i,r):''}${stCell(key,i,R)}</tr>`).join('')}
   </tbody><tfoot><tr><td></td><td colspan="${key==='scash'?3:2}">ยอดรวม</td><td style="text-align:right">${totTxt(key,tot)}</td>${cq?`<td class="small">K+ ${fmt(oxT('kplus'))}<br>กสิกร ${fmt(oxT('ksk'))}</td><td colspan="2"></td>`:''}<td></td></tr></tfoot></table></div></div>`;
 }
 function oxChSel(i,r){ if(r.chq) return '<td class="small">เช็ค</td>';
@@ -642,26 +740,26 @@ function oxChSel(i,r){ if(r.chq) return '<td class="small">เช็ค</td>';
 function paneRcash(R){
   const rows=rowsWithBlank(S.rcash,{amt:'',ra:''});
   const tot=S.rcash.reduce((s,r)=>s+num(r.amt),0);
-  return `<div class="pane"><h2>เงินสดลูกค้าปลีก (คุณ 1)</h2><p class="hint">พิมพ์แค่ยอดเรียงลงมาเหมือนชีต "ง-ส คุณ1" · ถ้าเป็นเงินมัดจำ ใส่เลข RA ช่องขวา (พิมพ์เต็ม เช่น RA6910-0006) · กด Enter ไปแถวถัดไป</p>
+  return `<div class="pane"><h2>เงินสดลูกค้าปลีก (คุณ 1)</h2><p class="hint">พิมพ์แค่ยอดเรียงลงมาเหมือนชีต "ง-ส คุณ1" · ถ้าเป็นเงินมัดจำ ใส่เลข RA ช่องขวา (พิมพ์เต็ม เช่น RA6910-0006) · กด Enter ไปแถวถัดไป${mvHint('rcash')}</p>
   <div class="tblwrap"><table class="entry" style="max-width:520px"><thead><tr><th>#</th><th style="text-align:right">ยอดเงิน</th><th>เลข RA (มัดจำ)</th><th>ตรวจ</th></tr></thead><tbody>
-  ${rows.map((r,i)=>`<tr><td class="no">${i+1}</td><td style="width:9em">${amtInput('rcash',i,'amt',r.amt)}</td><td><input class="ra" id="rcash_ra_${i}" data-k="rcash" data-i="${i}" data-f="ra" value="${esc(r.ra||'')}" placeholder="RA6910-0000" maxlength="20" autocomplete="off"></td>${stCell('rcash',i,R)}</tr>`).join('')}
+  ${rows.map((r,i)=>`<tr>${noCell('rcash',i)}<td style="width:9em">${amtInput('rcash',i,'amt',r.amt)}</td><td><input class="ra" id="rcash_ra_${i}" data-k="rcash" data-i="${i}" data-f="ra" value="${esc(r.ra||'')}" placeholder="RA6910-0000" maxlength="20" autocomplete="off"></td>${stCell('rcash',i,R)}</tr>`).join('')}
   </tbody><tfoot><tr><td></td><td style="text-align:right">${totTxt('rcash',tot)}</td><td colspan="2" class="small">${boxBad('rcash')?'':'รวมมัดจำ '+fmt(S.rcash.filter(r=>r.ra).reduce((s,r)=>s+num(r.amt),0))}</td></tr></tfoot></table></div></div>`;
 }
 function paneXfer(R){
   const rows=rowsWithBlank(S.xfer,{bill:'',kp:'',ks:''});
   const tk=S.xfer.reduce((s,r)=>s+num(r.kp),0),ts=S.xfer.reduce((s,r)=>s+num(r.ks),0);
-  return `<div class="pane"><h2>รายการโอน</h2><p class="hint">ใส่เลขบิล + ยอด ในช่องบัญชีที่เงินเข้า · ถ้าเป็นมัดจำ ติ๊กช่องมัดจำ แล้วใส่เลข RA · Enter ไปช่องถัดไป · ลูกศร ↑↓←→ เลื่อนช่อง</p>
+  return `<div class="pane"><h2>รายการโอน</h2><p class="hint">ใส่เลขบิล + ยอด ในช่องบัญชีที่เงินเข้า · ถ้าเป็นมัดจำ ติ๊กช่องมัดจำ แล้วใส่เลข RA · Enter ไปช่องถัดไป · ลูกศร ↑↓←→ เลื่อนช่อง${mvHint('xfer')}</p>
   <div class="tblwrap"><table class="entry"><thead><tr><th>#</th><th>เลขบิล</th><th class="depc">มัดจำ</th><th>ชื่อ (จาก ACC)</th><th style="text-align:right">โอนเข้า K+NV</th><th style="text-align:right">โอนเข้ากสิกร</th><th>ตรวจ</th></tr></thead><tbody>
-  ${rows.map((r,i)=>`<tr><td class="no">${i+1}</td>${billCell('xfer',i,r,R)}<td style="width:8em">${amtInput('xfer',i,'kp',r.kp)}</td><td style="width:8em">${amtInput('xfer',i,'ks',r.ks)}</td>${stCell('xfer',i,R)}</tr>`).join('')}
+  ${rows.map((r,i)=>`<tr>${noCell('xfer',i)}${billCell('xfer',i,r,R)}<td style="width:8em">${amtInput('xfer',i,'kp',r.kp)}</td><td style="width:8em">${amtInput('xfer',i,'ks',r.ks)}</td>${stCell('xfer',i,R)}</tr>`).join('')}
   </tbody><tfoot><tr><td></td><td colspan="3">รวม</td><td style="text-align:right">${totTxt('xfer',tk)}</td><td style="text-align:right">${totTxt('xfer',ts)}</td><td></td></tr></tfoot></table></div></div>`;
 }
 /* 20 พ.ย.69: แท็บเช็ค — บิลของวันนี้ที่ลูกค้าจ่ายด้วยเช็ค (ทุกแถวเป็นเช็ค) · ไม่ใช่เงินสด ไม่ใช่โอน (ไม่นับในใบนับเงินสด/K+/สเตทเมนต์ของวัน) */
 function paneChqd(R){
   const rows=rowsWithBlank(S.chqd,{bill:'',amt:''});
   const tot=S.chqd.reduce((s,r)=>s+num(r.amt),0), tk=k=>S.chqd.filter(r=>r.chqKind===k).reduce((s,r)=>s+num(r.amt),0);
-  return `<div class="pane"><h2>รับเป็นเช็ค (บิลวันนี้)</h2><p class="hint">ใส่เลขบิล + ยอด แล้วกด "กรอกข้อมูลเช็ค" (เลขที่ · ธนาคาร · วันที่บนเช็ค · ชนิด เช็คเงินสด / เช็คนำเข้าบัญชี) + แนบรูปเช็ค · เช็คใบเดียวจ่ายหลายบิล = ใส่ทีละบิล เลขเช็คเดียวกัน · เงินจากเช็คเงินสดแยกไว้ ไม่ใส่ในใบนับเงินสด · บิลเก่าที่จ่ายเช็ค ลงแท็บบิลเก่า-โอน แล้วติ๊กเช็ค</p>
+  return `<div class="pane"><h2>รับเป็นเช็ค (บิลวันนี้)</h2><p class="hint">ใส่เลขบิล + ยอด แล้วกด "กรอกข้อมูลเช็ค" (เลขที่ · ธนาคาร · วันที่บนเช็ค · ชนิด เช็คเงินสด / เช็คนำเข้าบัญชี) + แนบรูปเช็ค · เช็คใบเดียวจ่ายหลายบิล = ใส่ทีละบิล เลขเช็คเดียวกัน · เงินจากเช็คเงินสดแยกไว้ ไม่ใส่ในใบนับเงินสด · บิลเก่าที่จ่ายเช็ค ลงแท็บบิลเก่า-โอน แล้วติ๊กเช็ค${mvHint('chqd')}</p>
   <div class="tblwrap"><table class="entry"><thead><tr><th>#</th><th>เลขบิล</th><th>ชื่อ (จาก ACC)</th><th style="text-align:right">ยอดเงิน</th><th>รูปเช็ค</th><th>ตรวจ</th></tr></thead><tbody>
-  ${rows.map((r,i)=>{ const has=i<S.chqd.length; return `<tr><td class="no">${i+1}</td>${billCell('chqd',i,r,R).replace('</td>',(has?chqTag('chqd',i,{...r,chq:true}):'')+'</td>')}<td style="width:9em">${amtInput('chqd',i,'amt',r.amt)}</td><td>${has?chqPhoto('chqd',i,{...r,chq:true}):''}</td>${stCell('chqd',i,R)}</tr>`; }).join('')}
+  ${rows.map((r,i)=>{ const has=i<S.chqd.length; return `<tr>${noCell('chqd',i)}${billCell('chqd',i,r,R).replace('</td>',(has?chqTag('chqd',i,{...r,chq:true}):'')+'</td>')}<td style="width:9em">${amtInput('chqd',i,'amt',r.amt)}</td><td>${has?chqPhoto('chqd',i,{...r,chq:true}):''}</td>${stCell('chqd',i,R)}</tr>`; }).join('')}
   </tbody><tfoot><tr><td></td><td colspan="2">ยอดรวม <span class="small">(เช็คเงินสด ${fmt(tk('cash'))} · เช็คเข้าบัญชี ${fmt(tk('acct'))})</span></td><td style="text-align:right">${totTxt('chqd',tot)}</td><td colspan="2"></td></tr></tfoot></table></div></div>`;
 }
 /* ---------- ตัวช่วยบิลเก่า: เลือกบิลค้างตามลูกค้า (งาน inbox 20261026-1411 · คุณหลิงเลือก 26 ต.ค.69) ----------
@@ -1560,7 +1658,7 @@ function renderSide(R){
     <li>บิลปลีก: ส่วนที่ไม่ได้รับทางโอน/ลงบัญชี = เงินสดปลีก → เทียบกับยอดรวมที่ลงในแท็บเงินสดปลีก</li>
     <li>เลข RA ต้องมีใน ACC ยอดตรง และรับทางเดียวกับที่ลง</li>
     <li>บิลวันก่อนต้องอยู่กล่องบิลเก่า · บิล UPK ต้องอยู่กล่อง UPK</li></ul></details>`;
-  document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{cur=b.dataset.go;renderAll()});
+  document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{if(DRAG)return;cur=b.dataset.go;renderAll()});
   renderTrialCards(R);
   document.getElementById('cSum').innerHTML=`<h3>สรุปรายรับ (รวมให้อัตโนมัติ)</h3>${R.accOk?'':'<div class="small">แยกปลีก/ร้านค้าได้หลังข้อมูล ACC เข้า</div>'}${sumTable(R,true)}`;
 }
@@ -1604,6 +1702,7 @@ let R;
 let _deferRender=false, _renderQ=0;
 function renderSoon(f){ const was=_deferRender; _deferRender=true; try{ return f(); } finally{ _deferRender=was; } } /* ซ้อนกันได้ (Codex r9) */
 function renderAll(keepFocus){
+  if(DRAG){ DRAG.pend=true; return; } /* กำลังลากย้ายแถว: วาดใหม่ตอนปล่อย (ไม่ให้ตารางหายใต้นิ้ว) */
   if(_deferRender){ if(!_renderQ) _renderQ=setTimeout(()=>{ _renderQ=0; renderAll(); },0); return; }
   if(_renderQ){ clearTimeout(_renderQ); _renderQ=0; }
   const fid=document.activeElement&&document.activeElement.id,sel=document.activeElement&&document.activeElement.selectionStart;
@@ -1680,8 +1779,11 @@ function bind(){
   document.querySelectorAll('#panes [data-chqview]').forEach(b=>b.onclick=async()=>{ const x=kiOf(b.dataset.chqview), r=(S[x.k]||[])[x.i]; if(!r||!chqOk(r.chqImg)) return;
     const w=window.open('','_blank'); try{ const u=await sb.storage.from('revenue-slips').createSignedUrl(r.chqImg,600); if(u.error||!u.data) throw u.error||new Error('ไม่พบรูป'); if(w) w.location=u.data.signedUrl; }catch(err){ if(w) w.close(); setChip('saveChip','bad','เปิดรูปเช็คไม่ได้: '+(err.message||err)); } });
   document.querySelectorAll('#panes [data-depedit]').forEach(el=>el.onclick=()=>{const [k,i]=el.dataset.depedit.split(':');openDep(k,+i)});
-  document.querySelectorAll('#panes [data-go2]').forEach(b=>b.onclick=()=>{cur=b.dataset.go2;renderAll()});
+  document.querySelectorAll('#panes [data-go2]').forEach(b=>b.onclick=()=>{if(DRAG)return;cur=b.dataset.go2;renderAll()});
   const ci=document.getElementById('cnt_amt_0');if(ci){const f=()=>{if(!canEdit()){renderAll();return}const p=parseAmt(ci.value);if(!p.ok){amtErr(ci,p.why);return}const had=!!BADAMT.cnt_amt_0;delete BADAMT['cnt_amt_0'];ci.classList.remove('badamt');const v=p.v;if(v===S.count){ if(had) renderAll(); return; }ci.defaultValue=ci.value;S.count=v;renderAll();scheduleSave()};ci.onchange=f;ci.onblur=()=>{if(ci.isConnected)f()};ci.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();f()}}}
+  /* ย้ายแถว: ⇅ กดค้างลาก · ▲▼ กดทีละแถว (กดแล้วไม่ดึงโฟกัสออกจากช่องที่พิมพ์ — moveRow บันทึกช่องนั้นก่อนย้าย) */
+  document.querySelectorAll('#panes [data-drag]').forEach(h=>{ h.onpointerdown=e=>dragStart(e,h); h.oncontextmenu=e=>e.preventDefault(); });
+  document.querySelectorAll('#panes [data-mv]').forEach(b=>{ b.onpointerdown=e=>e.preventDefault(); b.onclick=()=>{ const [k,i,d]=b.dataset.mv.split(':'), row=(S[k]||[])[+i]; if(row) moveRow(k,row,+i+(+d),{step:+d}); }; });
   try{ pkBind(); }catch(_e){} /* ตัวช่วยบิลเก่าพัง ไม่กระทบช่องกรอกอื่น */
   document.querySelectorAll('#panes [data-stmsg]').forEach(b=>b.onclick=()=>stOpen(b.dataset.stkey,b.dataset.sthead,b.dataset.stmsg));
   document.querySelectorAll('#panes [data-exdel]').forEach(b=>b.onclick=()=>{ const [k,i]=b.dataset.exdel.split(':'); exDel(k,+i); });
@@ -1709,6 +1811,12 @@ function bind(){
 const NAV_SEL='input:not([type=checkbox]):not([type=file]),select';
 function navKey(e,el){
   const key=e.key;
+  /* 4 ธ.ค.69 (Codex r1 #5): Alt+↑ / Alt+↓ ในช่องของแถว = ย้ายแถวนั้นขึ้น/ลง (คีย์บอร์ดแทนการลาก) แล้วอยู่ช่องเดิมของแถวเดิม */
+  if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.isComposing&&(key==='ArrowUp'||key==='ArrowDown')&&el.dataset.k&&MOVE_KEYS.includes(el.dataset.k)&&/_\d+$/.test(el.id)){
+    e.preventDefault(); if(!canEl(el)||el.disabled) return;
+    const k=el.dataset.k, i=+el.dataset.i, fid=el.id, row=(S[k]||[])[i], j0=i+(key==='ArrowUp'?-1:1); if(!row||j0<0||j0>=S[k].length) return; /* ขอบตาราง = ไม่ทำอะไร โฟกัสอยู่ที่เดิม (Codex r2 ต่ำ) */
+    if(moveRow(k,row,i+(key==='ArrowUp'?-1:1),{step:key==='ArrowUp'?-1:1})){ const j=S[k].indexOf(row), nx=j>=0&&document.getElementById(fid.replace(/_\d+$/,'_'+j)); if(nx){ nx.focus(); try{ nx.select(); }catch(_e){} } }
+    return; }
   if(!['Enter','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(key)||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey) return;
   /* ฟอร์มล็อก (แก้ไม่ได้/กำลังโหลด/ส่ง/คัดลอก) หรือช่องปิด = ไม่ดักคีย์ (Codex kbd r1 #1) · ช่อง RA ที่ล็อกแบบ readonly ยังเป็นจุดผ่านได้ (แตะเพื่อแก้) */
   if(!canEl(el)||el.disabled) return;
@@ -1755,6 +1863,7 @@ function parseAmt(raw){
 const validStored=v=>v===''||v==null||(typeof v==='number'?(isFinite(v)&&v>=0&&v<=9999999.99&&Math.abs(Math.round(v*100)-v*100)<1e-6):(typeof v==='string'&&parseAmt(v).ok));
 function amtErr(el,why){ el.classList.add('badamt'); el.title=why; BADAMT[el.id]={raw:el.value,why}; setChip('saveChip','bad','ยังไม่บันทึกช่องนี้: '+why); renderAll(); }
 function commit(el){
+  if(DRAG) return false; /* r5: ระหว่างลากไม่บันทึกช่องไหน (ช่องยังอ้างเลขแถวก่อนลาก) */
   if(!canEl(el)){renderAll();return}
   const k=el.dataset.k,i=+el.dataset.i,f=el.dataset.f;
   let v=el.value.trim();

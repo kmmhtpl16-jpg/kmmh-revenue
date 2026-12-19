@@ -517,17 +517,18 @@ async function _accTotals(nos){
   }
   return out;
 }
-var SHOPEE_ACC_DIFF=[], SHOPEE_ACC_ERR=false, SHOPEE_ACC_HOLD={}; /* บิลที่ยอด ACC ≠ ผลรวมออเดอร์/ยกเลิก → ไม่ซิงก์เอง ให้คนดู · ERR = อ่าน ACC ไม่ได้ (โชว์ในการ์ดลูกหนี้) */
+var SHOPEE_ACC_DIFF=[], SHOPEE_ACC_ERR=false, SHOPEE_ACC_HOLD={}, SHOPEE_CN_CUT={}; /* CN_CUT = บิลที่ฐานหักใบลดหนี้ ACC ให้แล้ว (19 ธ.ค.69) · บิลที่ยอด ACC ≠ ผลรวมออเดอร์/ยกเลิก → ไม่ซิงก์เอง ให้คนดู · ERR = อ่าน ACC ไม่ได้ (โชว์ในการ์ดลูกหนี้) */
 /* สร้างบิลลูกหนี้ SHOPEE จาก acc-billing (shopee_orders) — Shopee เป็นเจ้าของเลขบิล/ยอดตัวจริง
    idempotent: สร้างเฉพาะเลขบิลที่ยังไม่มี + ซิงค์ยอดเฉพาะแถวที่ระบบนี้สร้างเอง (source=shopee-sync)
    ไม่แตะบิลที่ออกใบกำกับชื่อลูกค้าจริง หรือบิลที่มาจากแหล่งอื่น */
 async function ensureCreditBills(){
   if(!sbReady()) return {created:0,synced:0};
-  var r=await _selectAll(function(){ return sb.from("shopee_orders").select("order_no,bill_no,bill_date,billed_amount").not("bill_no","is",null); });
+  var r=await _selectAll(function(){ return sb.from("shopee_orders").select("order_no,bill_no,bill_date,billed_amount,paid,credit_posted,sale_amount,return_status,return_amount,sale_at_return").not("bill_no","is",null); });
   if(r.error) throw new Error("อ่านออเดอร์ Shopee ไม่ได้: "+r.error.message);
   var agg={}; (r.data||[]).forEach(function(o){
     var k=o.bill_no; if(!agg[k]) agg[k]={bill_no:k,total:0,date:o.bill_date||null};
     agg[k].total=r2(agg[k].total+num(o.billed_amount));
+    if(o.return_status && !isPartial(o) && !o.paid && !o.credit_posted) agg[k].ret=true; // มีของตีกลับที่ Shopee ไม่จ่าย → ให้ฐานเช็กใบลดหนี้
     if(o.bill_date && (!agg[k].date || o.bill_date<agg[k].date)) agg[k].date=o.bill_date;
   });
   var nos=Object.keys(agg);
@@ -538,7 +539,7 @@ async function ensureCreditBills(){
             ACC ≠ ผลรวมออเดอร์ หรือ ACC ยกเลิกบิล → ไม่สร้าง/ไม่แตะยอด (ขึ้นรายการให้คนดู ไม่สร้างหนี้ที่ Shopee จะไม่จ่าย)
             ACC ยังไม่มีบิล (ยังไม่ซิงก์) / ฟังก์ชันอ่าน ACC ใช้ไม่ได้ → ใช้ผลรวมออเดอร์แบบเดิม (อ่านครบทุกหน้าแล้ว) + แจ้งในการ์ด */
   var acc=await _accTotals(nos);
-  SHOPEE_ACC_DIFF=[]; SHOPEE_ACC_ERR=(acc===null); SHOPEE_ACC_HOLD={};
+  SHOPEE_ACC_DIFF=[]; SHOPEE_ACC_ERR=(acc===null); SHOPEE_ACC_HOLD={}; SHOPEE_CN_CUT={};
   var toInsert=[], toSync=[], created=0, synced=0;
   nos.forEach(function(k){
     var a=agg[k], ex=existing[k], ac=acc&&acc[k], want=a.total;
@@ -554,7 +555,7 @@ async function ensureCreditBills(){
       toInsert.push({source_key:"SHOPEE-SYNC-"+k, bill_no:k, customer:"SHOPEE", bill_date:a.date||todayISO(),
         total_amount:want, paid_amount:0, status:"open", source:"shopee-sync",
         note:"สร้างจากโปรแกรม Shopee (acc-billing)", created_by:"shopee-sync"});
-    } else if(ex.source==="shopee-sync" && Math.abs(num(ex.total_amount)-want)>0.01){
+    } else if(ex.source==="shopee-sync" && (a.ret || Math.abs(num(ex.total_amount)-want)>0.01)){ /* a.ret: ฐานหักใบลดหนี้ ACC เอง (rev_shopee_set_total) */
       toSync.push({id:ex.id,total:want,bill_no:k});
     }
   });
@@ -573,6 +574,7 @@ async function ensureCreditBills(){
     /* ฐานคิดยอดซ้ำเองจากภาพเดียวกัน (ผลรวมออเดอร์ + ACC) — หน้าเว็บอ่านพลาดก็ไม่ทำยอดผิด */
     var u=await sb.rpc("rev_shopee_set_total",{p_bill_id:toSync[j].id});
     if(u.error) throw new Error("ซิงก์ยอดบิลตาม ACC ไม่ได้: "+u.error.message);
+    if(u.data && num(u.data.cn_cut)>0.01) SHOPEE_CN_CUT[toSync[j].bill_no]=true;
     if(u.data && u.data.status==="synced") synced++;
     else if(u.data && u.data.status==="diff"){ /* ฐานเห็นว่า ACC ≠ ออเดอร์/ยกเลิก (ข้อมูลเปลี่ยนหลังหน้าเว็บอ่าน) → ขึ้นรายการ + พัก */
       var bn=toSync[j].bill_no;
@@ -1075,7 +1077,7 @@ function renderAlerts(){
 
   /* ตีกลับ/เคลมแล้ว Shopee ไม่จ่าย แต่ยังค้างเป็นลูกหนี้ = หนี้ที่ไม่มีวันเก็บได้ */
   var ghost=(ALL||[]).filter(alertInScope).filter(function(o){
-    return o.return_status && !isPartial(o) && !o.paid && o.billed && !cnDone(o); });
+    return o.return_status && !isPartial(o) && !o.paid && o.billed && !cnDone(o) && !SHOPEE_CN_CUT[o.bill_no]; });
   var sGhost=ghost.reduce(function(s,o){ return s+effSale(o); },0);
   h+=aGrp("red","👻","ตีกลับ/เคลมแล้ว Shopee ไม่จ่าย แต่ยังค้างเป็นลูกหนี้",
     "ออกใบลดหนี้เต็มจำนวน — Shopee ไม่จ่ายออเดอร์นี้แล้ว ถ้าไม่ลดจะค้างเป็นหนี้ที่เก็บไม่ได้ตลอดไป",

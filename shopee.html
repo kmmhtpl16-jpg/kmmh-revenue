@@ -657,13 +657,25 @@ async function reconcileShopeeBills(){
   }
   return {fixed:fixed,amount:total};
 }
+/* 19 ธ.ค.69: ยอดของออเดอร์ที่ "Shopee ยังต้องจ่าย" — ใช้เทียบยอดในการ์ดเท่านั้น ไม่เกี่ยวกับการลงเงิน
+   จ่ายแล้ว / หนี้ปิดทางอื่นแล้ว (credit_posted เช่น ออเดอร์ร้าน MY) / ตีกลับทั้งออเดอร์ = 0 · คืนบางส่วน = ยอดบิล − ยอดที่คืน */
+function shopeeOwes(o){
+  if(o.paid||o.credit_posted) return 0;
+  if(!o.return_status) return num(o.billed_amount);
+  return isPartial(o)?Math.max(0,r2(num(o.billed_amount)-retAmt(o))):0;
+}
 /* ตรวจว่ายอด 2 โปรแกรมตรงกันไหม */
 async function creditCheck(){
-  var ro=await _selectAll(function(){ return sb.from("shopee_orders").select("order_no,bill_no,paid,billed_amount").not("bill_no","is",null); });
+  var ro=await _selectAll(function(){ return sb.from("shopee_orders").select("order_no,bill_no,paid,credit_posted,billed_amount,sale_amount,return_status,return_amount,sale_at_return").not("bill_no","is",null); });
   if(ro.error) throw new Error(ro.error.message);
-  var unpaidByBill={},seen={}; (ro.data||[]).forEach(function(o){ seen[o.bill_no]=1; if(!o.paid) unpaidByBill[o.bill_no]=r2((unpaidByBill[o.bill_no]||0)+num(o.billed_amount)); });
-  // บิลของ SHOPEE = ชื่อลูกค้าเป็น shopee หรือ เลขบิลตรงกับออเดอร์ Shopee (เคสออกใบกำกับชื่อลูกค้าจริง)
-  var rb=await _selectAll(function(){ return sb.from("rev_credit_bills").select("id,bill_no,customer,total_amount,paid_amount,status").ilike("customer","%shop%"); },"id");
+  var unpaidByBill={},retByBill={},seen={};
+  (ro.data||[]).forEach(function(o){
+    var k=o.bill_no, owe=shopeeOwes(o); seen[k]=1;
+    unpaidByBill[k]=r2((unpaidByBill[k]||0)+owe);
+    if(!o.paid&&!o.credit_posted&&o.return_status) retByBill[k]=r2((retByBill[k]||0)+num(o.billed_amount)-owe); // ยอดตีกลับ/คืนที่ไม่นับ
+  });
+  // บิลของ SHOPEE = ชื่อลูกค้ามีคำว่า shopee (เดิม %shop% จับ "Tik Tok Shop" มาด้วย) หรือ เลขบิลตรงกับออเดอร์ Shopee (เคสออกใบกำกับชื่อลูกค้าจริง)
+  var rb=await _selectAll(function(){ return sb.from("rev_credit_bills").select("id,bill_no,customer,total_amount,paid_amount,status").ilike("customer","%shopee%"); },"id");
   if(rb.error) throw new Error(rb.error.message);
   var bills=rb.data||[], have={}; bills.forEach(function(b){ have[b.bill_no]=1; });
   var nos=Object.keys(seen).filter(function(n){ return !have[n]; });
@@ -676,7 +688,7 @@ async function creditCheck(){
   var shopRem=r2(bills.reduce(function(s,b){ return s+(unpaidByBill[b.bill_no]||0); },0));
   var rows=bills.map(function(b){
     var cr=r2(num(b.total_amount)-num(b.paid_amount)), sr=r2(unpaidByBill[b.bill_no]||0);
-    return {bill_no:b.bill_no,cust:b.customer||"",cred:cr,shop:sr,diff:r2(cr-sr),noOrders:!(b.bill_no in seen) && cr>0.01};
+    return {bill_no:b.bill_no,cust:b.customer||"",cred:cr,shop:sr,diff:r2(cr-sr),ret:retByBill[b.bill_no]||0,noOrders:!(b.bill_no in seen) && cr>0.01};
   }).filter(function(x){ return x.cred>0.01||x.shop>0.01; });
   return {credRem:credRem,shopRem:shopRem,diff:r2(credRem-shopRem),rows:rows};
 }
@@ -752,7 +764,7 @@ async function creditRender(res){
   var bad=chk.rows.filter(function(x){ return Math.abs(x.diff)>0.01; });
   if(bad.length){
     h+='<table style="margin-top:8px"><thead><tr><th>เลขบิล</th><th>ลูกค้า</th><th class="n">หนี้คงเหลือ</th><th class="n">Shopee ยังไม่จ่าย</th><th class="n">ต่าง</th><th>หมายเหตุ</th></tr></thead><tbody>'+
-      bad.map(function(x){ return '<tr><td>'+esc(x.bill_no||"—")+'</td><td>'+esc(x.cust)+'</td><td class="n">'+fmt(x.cred)+'</td><td class="n">'+fmt(x.shop)+'</td><td class="n" style="color:var(--red)">'+fmt(x.diff)+'</td><td>'+(x.noOrders?"ไม่พบออเดอร์ของบิลนี้":"")+'</td></tr>'; }).join("")+
+      bad.map(function(x){ return '<tr><td>'+esc(x.bill_no||"—")+'</td><td>'+esc(x.cust)+'</td><td class="n">'+fmt(x.cred)+'</td><td class="n">'+fmt(x.shop)+'</td><td class="n" style="color:var(--red)">'+fmt(x.diff)+'</td><td>'+(x.noOrders?"ไม่พบออเดอร์ของบิลนี้":(x.ret>0.01&&Math.abs(x.diff-x.ret)<=0.01?"ของตีกลับ/คืน "+fmt(x.ret)+" บาท — หนี้ในหน้าลูกหนี้ยังไม่ลดตาม":""))+'</td></tr>'; }).join("")+
       '</tbody></table>';
   }
   if(res){

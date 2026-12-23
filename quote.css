@@ -80,3 +80,12 @@ a.wide{display:flex;align-items:center;justify-content:center;text-decoration:no
 .ln.drag .sw,.ln.sws .sw{visibility:visible}
 .gone{color:var(--error)}
 .ln.sws .x,.ln.drag .x{visibility:hidden}
+/* บิลขายของใบเสนอราคา */
+.end{text-align:right}
+.ci .end .sold:last-child{display:inline-block;background:var(--ok);color:var(--on-primary);border-radius:6px;padding:1px 8px;font-size:13px}
+.state.none{color:var(--text-2)}.state.none:before{background:var(--text-2)}
+#soldbox{margin:8px 0 14px}
+.warnline{margin:8px 0;padding:8px 12px;border-radius:9px;background:var(--warn-bg);color:var(--warn);font-size:14px}
+.dh{margin:16px 0 4px;font-size:16px}
+.dl{list-style:none;margin:0 0 14px;padding:0}
+.dl li{padding:9px 12px;margin:0 0 6px;border-radius:9px;background:var(--warn-bg);font-size:14px;overflow-wrap:anywhere}

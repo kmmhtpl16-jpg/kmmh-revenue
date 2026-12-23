@@ -118,8 +118,20 @@ function addHtml(i) {
     return '<div class="uadd" data-u="' + k + '"><div>' + (k ? packText(p, u) : esc(u.unit)) + '<br><b>' + (r.price ? L.money(r.price) : 'ไม่มีราคา') + '</b> <span class="sub">' + (r.price ? (r.state === 'fallback' ? 'ใช้ราคา 1 แทน' : 'ราคา ' + r.from) : '') + '</span>' + (r.price ? '' : '<input class="up" inputmode="decimal" placeholder="ใส่ราคา" aria-label="ราคา">') + '</div><input class="uq" inputmode="decimal" value="1" aria-label="จำนวน ' + esc(u.unit) + '"><button class="go" data-add="' + i + ',' + k + '">ใส่ใบ</button></div>';
   }).join('') + '</div>';
 }
+// กดช่องราคาในหน้ารายการ: เห็นครบ 4 ราคา แตะเลือกแล้วใส่ใบได้เลย · ไม่แตะ = ราคาของลูกค้าเหมือนเดิม
+function priceSheet(i, k) {
+  var p = P[i], u = unitsOf(p)[k], r = L.resolve(u.p, cust ? cust.lev : 1), any = u.p.some(function (v) { return v > 0; });
+  open(p.code, '<p class="nm">' + esc(p.name) + '</p><p class="sub">ราคาต่อ ' + (k ? packText(p, u) : esc(u.unit)) + (cust ? ' · ' + esc(cust.name) : '') + '</p>' +
+    (r.state === 'fallback' ? '<p class="sub warn">ไม่ได้ตั้งราคา ' + L.levelOf(cust.lev) + ' ของลูกค้า ใช้ราคา 1 แทน</p>' : '') +
+    '<div class="p4s" role="group" aria-label="เลือกราคา">' + u.p.map(function (v, n) { var on = r.price && r.from === n + 1; return '<button class="p4" data-lv="' + (n + 1) + '" aria-pressed="' + !!on + '"' + (v > 0 ? '' : ' disabled') + '><span>ราคา ' + (n + 1) + (on && cust ? ' <small>ของลูกค้า</small>' : '') + '</span><b>' + (v > 0 ? L.money(v) : 'ไม่ได้ตั้ง') + '</b></button>'; }).join('') + '</div>' +
+    '<div class="uadd"><div>จำนวน (' + esc(u.unit) + ')' + (any ? '' : '<input class="up" inputmode="decimal" placeholder="ใส่ราคา" aria-label="ราคา">') + '</div><input class="uq" inputmode="decimal" value="1" aria-label="จำนวน ' + esc(u.unit) + '"><button class="go" data-add="' + i + ',' + k + '">ใส่ใบ</button></div>');
+}
+function pickLevel(b) {
+  $('sb').querySelectorAll('.p4').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+  $('sb').querySelector('.uadd').dataset.lv = b.dataset.lv;
+}
 function add(i, k, box) {
-  var p = P[i], u = unitsOf(p)[k], r = L.resolve(u.p, cust ? cust.lev : 1), up = box.querySelector('.up'), qty = Q.num(box.querySelector('.uq').value), price = r.price || (up ? Q.num(up.value) : NaN);
+  var p = P[i], u = unitsOf(p)[k], r = L.resolve(u.p, cust ? cust.lev : 1), up = box.querySelector('.up'), qty = Q.num(box.querySelector('.uq').value), lv = +box.dataset.lv || 0, own = lv && u.p[lv - 1] > 0 ? u.p[lv - 1] : 0, price = own || r.price || (up ? Q.num(up.value) : NaN);
   if (!Q.qtyOk(qty)) { toast('ใส่จำนวนให้ถูก'); return; } if (!Q.priceOk(price)) { toast('ใส่ราคาก่อน'); return; }
   if (active(live) && !editable()) { toast(live.edit_doc && live.state !== 'open' ? 'รอ ACC เปิดใบเดิมก่อน แล้วค่อยใส่' : 'ใบนี้กำลังบันทึกหรือทิ้งอยู่'); return; }
   if (rowsNow().length >= Q.MAX) { toast('ใส่ได้ไม่เกิน ' + Q.MAX + ' รายการ'); return; }
@@ -127,7 +139,7 @@ function add(i, k, box) {
   shut();
   if (active(live) || starting) { step('add', d); toast('กำลังใส่ใน ACC: ' + p.code + ' ' + L.qty(qty) + ' ' + u.unit); return; }
   if (opening) { toast('กำลังเปิดใบ รอสักครู่แล้วใส่ใหม่'); return; }
-  want = { code: d.code, k: k, qty: qty, price: r.price ? null : price }; begin();
+  want = { code: d.code, k: k, qty: qty, price: own || !r.price ? price : null }; begin();
 }
 async function loadSvc() {
   try { var d = await call('quote_live_services'); SV = (d && d.list || []).map(function (s) { return { code: s.code, name: s.name.replace(/^[*\s]+|[*\s]+$/g, ''), unit: s.unit, price: +s.price }; }); } catch (e) { return; }   // ฐานยังไม่มีค่าบริการ = ไม่มีแท็บ
@@ -355,6 +367,7 @@ $('sb').addEventListener('click', function (e) {
   if (pend && !(d.step && +bx.dataset.n === pend.n)) { commit(); if (t.id === 'qsave') return; }     // ส่งค่าที่ค้างก่อน · บันทึกต้องรอ ACC กรอกเสร็จแล้วกดใหม่
   if (d.sq) { var sv = Q.num($('svq').value); $('svq').value = Math.max(1, Math.round(((Q.qtyOk(sv) ? sv : 0) + (+d.sq)) * 100) / 100); return; }
   if (d.addsvc) { addSvc(+d.addsvc); return; }
+  if (d.lv && t.closest('.p4')) { pickLevel(t.closest('.p4')); return; }
   if (d.add) { var a = d.add.split(','); add(+a[0], +a[1], t.closest('.uadd')); }
   else if (d.del) { var l = rowsNow()[+d.del]; if (l && confirm('ลบ ' + l.code + ' ออกจากใบ?')) step('del', { row: +d.del + 1, code: l.code }); }
   else if (d.step) { // กดหลายทีติดกัน = ส่งครั้งเดียวหลังหยุดกด

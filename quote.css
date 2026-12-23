@@ -72,3 +72,11 @@ a.wide{display:flex;align-items:center;justify-content:center;text-decoration:no
 .p4 b{font-size:18px;font-variant-numeric:tabular-nums}
 .p4[aria-pressed=true]{border:2px solid var(--primary);background:var(--selected);color:var(--primary);font-weight:bold}
 .p4:disabled b{font-size:15px;font-weight:normal;color:var(--text-2)}
+/* ปัดบรรทัดไปทางซ้ายเพื่อลบ */
+.ln{position:relative;overflow:hidden;padding:0}
+.ln .in{position:relative;padding:11px 0;background:var(--surface);transition:transform .18s;touch-action:pan-y}
+.ln.drag .in{transition:none}
+.ln .sw{position:absolute;top:0;right:0;bottom:0;width:88px;background:var(--error);color:var(--surface);font-size:16px;font-weight:700;border-radius:0;visibility:hidden}
+.ln.drag .sw,.ln.sws .sw{visibility:visible}
+.gone{color:var(--error)}
+.ln.sws .x,.ln.drag .x{visibility:hidden}

@@ -15,7 +15,8 @@ function prod(code) { return P.find(function (p) { return p.code === code; }) ||
 function autoPrice(l) { if (l.svc) return null; var p = prod(l.code), u = p && unitsOf(p).find(function (x) { return x.unit === l.unit && x.pack === +l.pack; }), r = u ? L.resolve(u.p, cust ? cust.lev : 1) : null; return r && r.price ? r.price : null; }
 function active(q) { return !!q && ['wait', 'opening', 'open', 'saving', 'saved', 'check'].indexOf(q.state) >= 0; }
 function editing() { return !!live && !!live.edit_doc && active(live); }
-function baseN() { return live && live.base ? live.base.lines.length : 0; }
+// แถวนี้คือแถวที่เท่าไหร่ของใบเดิม (0 = เพิ่มใหม่) · โปรแกรมที่คอมส่ง src มาให้ (ต้องขึ้นโปรแกรมคอมก่อนเว็บ)
+function srcOf(l) { return +l.src || 0; }
 function editable() { return active(live) && (live.edit_doc ? ['open'] : ['wait', 'opening', 'open']).indexOf(live.state) >= 0 && !live.steps.concat(out).some(function (s) { return (s.kind === 'save' || s.kind === 'drop') && s.state !== 'bad' && s.state !== 'ok'; }); }
 function pcReady() { return !!pcs && pcs.age != null && pcs.age < 60 && (pcs.status === 'พร้อม' || pcs.status === 'กำลังทำใบเสนอราคา'); }
 function pcWhy() { return !pcs || pcs.age == null || pcs.age >= 60 ? 'คอมที่ร้านยังไม่เปิด หรือเน็ตที่ร้านหลุด' : pcs.status; }
@@ -180,11 +181,19 @@ async function begin1() {
 
 /* ---------- หน้าใบที่กำลังทำ ---------- */
 var ST = { wait: 'รอคอมที่ร้านเปิดใบ', opening: 'คอมที่ร้านกำลังเปิดใบ', check: 'ต้องดูจอ ACC ก่อน', open: 'เปิดอยู่ใน ACC', saving: 'กำลังบันทึกใน ACC', saved: 'บันทึกแล้ว กำลังทำไฟล์ PDF', done: 'ออกใบแล้ว', fail: 'ไม่สำเร็จ', cancel: 'ทิ้งแล้ว' };
+// รหัสซ้ำกันในใบ + ยังมีขั้นค้าง: ลำดับแถวอาจเลื่อน รหัสอย่างเดียวแยกไม่ออก → รอให้ ACC ทำเสร็จก่อน
+function dupWait(v, n) { if (!waiting() || v.filter(function (x) { return x.code === v[n].code; }).length < 2) return false; toast('รอ ACC ทำขั้นก่อนหน้าให้เสร็จก่อน'); return true; }
+function del(n) {
+  var v = rowsNow(), l = v[n]; if (!l || l.busy || !editable()) return;
+  if (live.edit_doc && v.length <= 2) { toast('ใบเดิมต้องเหลืออย่างน้อย 2 รายการ'); return; }
+  if (dupWait(v, n)) return;
+  step('del', { row: n + 1, code: l.code });
+}
 function lineHtml(l, n, ed) {
   var a = autoPrice(l), dis = ed ? '' : ' disabled';
-  return '<div class="ln' + (l.busy ? ' busy' : '') + '" data-n="' + n + '"><div class="h"><div><b>' + (n + 1) + '. ' + esc(l.code) + '</b><p class="nm">' + esc(nameOf(l)) + '</p></div>' + (l.busy ? '<span class="chip">กำลังกรอก</span>' : ed && n >= baseN() ? '<button class="x" data-del="' + n + '" aria-label="ลบ ' + esc(l.code) + '">ลบ</button>' : '') + '</div>' +
+  return '<div class="ln' + (l.busy ? ' busy' : '') + '" data-n="' + n + '">' + (ed && !l.busy ? '<button class="sw" data-swdel="' + n + '" tabindex="-1" aria-hidden="true">ลบ</button>' : '') + '<div class="in"><div class="h"><div><b>' + (n + 1) + '. ' + esc(l.code) + '</b><p class="nm">' + esc(nameOf(l)) + '</p></div>' + (l.busy ? '<span class="chip">กำลังกรอก</span>' : ed ? '<button class="x" data-del="' + n + '" aria-label="ลบ ' + esc(l.code) + '">ลบ</button>' : '') + '</div>' +
     '<div class="f"><div><label>จำนวน' + (l.unit ? ' (' + esc(l.unit) + ')' : '') + '</label><div class="st"><button data-step="-1" aria-label="ลดจำนวน"' + dis + '>−</button><input data-f="qty" inputmode="decimal" aria-label="จำนวน" value="' + esc(+l.qty) + '"' + dis + '><button data-step="1" aria-label="เพิ่มจำนวน"' + dis + '>+</button></div></div>' +
-    '<div><label>ราคา' + esc(per(l.unit)) + '</label>' + (l.svc && +l.price < 0 ? '<input type="hidden" data-f="price" data-fix="1" value="' + esc(+l.price) + '"><div class="fix neg">' + L.money(+l.price) + '</div>' : '<input data-f="price" inputmode="decimal" aria-label="ราคา" value="' + esc(+l.price) + '"' + dis + '>') + '</div><div class="amt' + (+l.price < 0 ? ' neg' : '') + '">' + L.money(Q.amount(+l.qty, +l.price)) + '</div></div>' + (a && a !== +l.price ? '<p class="sub warn">แก้ราคาเอง · ราคาตั้ง ' + L.money(a) + '</p>' : '') + '</div>';
+    '<div><label>ราคา' + esc(per(l.unit)) + '</label>' + (l.svc && +l.price < 0 ? '<input type="hidden" data-f="price" data-fix="1" value="' + esc(+l.price) + '"><div class="fix neg">' + L.money(+l.price) + '</div>' : '<input data-f="price" inputmode="decimal" aria-label="ราคา" value="' + esc(+l.price) + '"' + dis + '>') + '</div><div class="amt' + (+l.price < 0 ? ' neg' : '') + '">' + L.money(Q.amount(+l.qty, +l.price)) + '</div></div>' + (a && a !== +l.price ? '<p class="sub warn">แก้ราคาเอง · ราคาตั้ง ' + L.money(a) + '</p>' : '') + '</div></div>';
 }
 function review() {
   $('toast').hidden = true; if (want) { begin(); return; }
@@ -211,13 +220,13 @@ function commit() { clearTimeout(stepT); if (!pend) return; var x = pend; pend =
 function priceIn(box) { var i = box.querySelector('[data-f=price]'); return i.dataset.fix ? +i.value : Q.num(i.value); }
 function setLine(n, qty, price, code) {
   var l = rowsNow()[n]; if (!l || (code && l.code !== code) || !editable()) return; if (!Q.qtyOk(qty) || !(l.svc ? Q.svcPriceOk(price, +l.price < 0 ? +l.price : 0) : Q.priceOk(price))) { toast('จำนวนหรือราคาไม่ถูก'); refresh(true); return; }
-  if (qty === +l.qty && price === +l.price) return; step('set', Object.assign({ row: n + 1, code: l.code, qty: qty, price: price }, l.svc ? { svc: true } : {}));
+  if (qty === +l.qty && price === +l.price) return; if (dupWait(rowsNow(), n)) { refresh(true); return; } step('set', Object.assign({ row: n + 1, code: l.code, qty: qty, price: price }, l.svc ? { svc: true } : {}));
 }
-// ต่างจากใบเดิมไหม (แถวเดิมอยู่ตำแหน่งเดิมเสมอ เพราะลบแถวเดิมไม่ได้)
-function changed() { var b = live.base; return live.note !== b.note || live.lines.length !== b.lines.length || live.lines.some(function (l, i) { return +l.qty !== +b.lines[i].qty || +l.price !== +b.lines[i].price; }); }
+// ต่างจากใบเดิมไหม
+function changed() { var b = live.base; return live.note !== b.note || live.lines.length !== b.lines.length || live.lines.some(function (l, i) { var o = b.lines[srcOf(l) - 1]; return !o || +l.qty !== +o.qty || +l.price !== +o.price; }); }
 function confirmEdit() {
   var b = live.base, qp = function (l) { return L.qty(+l.qty) + (l.unit ? ' ' + esc(l.unit) : '') + ' × ' + L.money(+l.price); }; page = 'save';
-  open('บันทึกทับ ' + live.edit_doc, '<p class="nm"><b>' + esc(live.cust.name) + '</b></p><table><tr><th>รายการ</th><th>เดิม</th><th>ใหม่</th></tr>' + live.lines.map(function (l, i) { var o = b.lines[i], same = o && +o.qty === +l.qty && +o.price === +l.price; return '<tr><td>' + esc(nameOf(l) || l.code) + '</td><td>' + (o ? qp(o) : 'ไม่มี') + '</td><td>' + (same ? 'เท่าเดิม' : '<b>' + qp(l) + '</b>') + '</td></tr>'; }).join('') + '</table><div class="sum"><span>รวม</span><span>' + L.money(+b.total) + ' → ' + L.money(+live.total) + '</span></div>' + (live.note !== b.note ? '<p class="sub">หมายเหตุ: ' + esc(b.note || 'ไม่มี') + ' → ' + esc(live.note || 'ไม่มี') + '</p>' : '') +
+  open('บันทึกทับ ' + live.edit_doc, '<p class="nm"><b>' + esc(live.cust.name) + '</b></p><table><tr><th>รายการ</th><th>เดิม</th><th>ใหม่</th></tr>' + live.lines.map(function (l, i) { var o = b.lines[srcOf(l) - 1], same = o && +o.qty === +l.qty && +o.price === +l.price; return '<tr><td>' + esc(nameOf(l) || l.code) + '</td><td>' + (o ? qp(o) : 'ไม่มี') + '</td><td>' + (same ? 'เท่าเดิม' : '<b>' + qp(l) + '</b>') + '</td></tr>'; }).join('') + b.lines.filter(function (o, i) { return !live.lines.some(function (l) { return srcOf(l) === i + 1; }); }).map(function (o) { return '<tr><td>' + esc(nameOf(o) || o.code) + '</td><td>' + qp(o) + '</td><td><b class="gone">ลบออก</b></td></tr>'; }).join('') + '</table><div class="sum"><span>รวม</span><span>' + L.money(+b.total) + ' → ' + L.money(+live.total) + '</span></div>' + (live.note !== b.note ? '<p class="sub">หมายเหตุ: ' + esc(b.note || 'ไม่มี') + ' → ' + esc(live.note || 'ไม่มี') + '</p>' : '') +
     '<p class="sub">PDF ใหม่จะแทนไฟล์เดิม ถ้าส่งใบเก่าให้ลูกค้าแล้ว ต้องส่งใบใหม่อีกครั้ง</p><button class="go big" id="qyes" data-rev="' + (+live.rev) + '">ยืนยันบันทึกทับใบเดิม</button><button class="wide" id="qback">กลับไปแก้</button>', true); page = 'save';
 }
 function confirmSave() {
@@ -360,6 +369,26 @@ async function again1(id) {
   start(); review();
 }
 
+/* ---------- ปัดซ้ายเพื่อลบ ---------- */
+var sw = null;
+function swShut(but) { document.querySelectorAll('#qlines .ln.sws').forEach(function (e) { if (e !== but) { e.classList.remove('sws'); e.querySelector('.in').style.transform = ''; } }); }
+$('sb').addEventListener('pointerdown', function (e) {
+  var b = e.target.closest('.ln'); swShut(b); sw = null; if (!b || !b.querySelector('.sw') || e.target.closest('.sw') || !e.isPrimary) return;
+  sw = { b: b, x: e.clientX, y: e.clientY, from: b.classList.contains('sws') ? -88 : 0, on: false, at: 0 };
+});
+$('sb').addEventListener('pointermove', function (e) {
+  if (!sw || !e.isPrimary) return; var dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+  if (!sw.on) { if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { sw = null; return; } if (Math.abs(dx) < 10) return; sw.on = true; sw.b.classList.add('drag'); if (document.activeElement && sw.b.contains(document.activeElement)) document.activeElement.blur(); }
+  sw.at = Math.max(-104, Math.min(0, sw.from + dx)); sw.b.querySelector('.in').style.transform = 'translateX(' + sw.at + 'px)';
+});
+function swEnd() {
+  if (!sw) return; var s = sw; sw = null; if (!s.on) return; var o = s.at < -44; s.b.classList.remove('drag'); s.b.classList.toggle('sws', o); s.b.querySelector('.in').style.transform = o ? 'translateX(-88px)' : '';
+  swEnd.t = Date.now();
+}
+$('sb').addEventListener('pointerup', swEnd); $('sb').addEventListener('pointercancel', swEnd);
+// ปล่อยนิ้วหลังปัด = ไม่นับเป็นการกดปุ่มที่อยู่ใต้นิ้ว
+$('sb').addEventListener('click', function (e) { if (Date.now() - (swEnd.t || 0) < 350 && !e.target.closest('.sw')) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+
 /* ---------- ปุ่ม ---------- */
 var stepT = null;
 $('sb').addEventListener('click', function (e) {
@@ -369,7 +398,8 @@ $('sb').addEventListener('click', function (e) {
   if (d.addsvc) { addSvc(+d.addsvc); return; }
   if (d.lv && t.closest('.p4')) { pickLevel(t.closest('.p4')); return; }
   if (d.add) { var a = d.add.split(','); add(+a[0], +a[1], t.closest('.uadd')); }
-  else if (d.del) { var l = rowsNow()[+d.del]; if (l && confirm('ลบ ' + l.code + ' ออกจากใบ?')) step('del', { row: +d.del + 1, code: l.code }); }
+  else if (d.swdel) del(+d.swdel);
+  else if (d.del) { var l = rowsNow()[+d.del]; if (l && confirm('ลบ ' + l.code + ' ออกจากใบ?')) del(+d.del); }
   else if (d.step) { // กดหลายทีติดกัน = ส่งครั้งเดียวหลังหยุดกด
     var box = t.closest('.ln'), i = box.querySelector('[data-f=qty]'), v = Q.num(i.value); i.value = Math.max(1, Math.round(((Q.qtyOk(v) ? v : 0) + (+d.step)) * 100) / 100);
     var ln = rowsNow()[+box.dataset.n]; if (!ln) return; pend = { n: +box.dataset.n, code: ln.code, qty: Q.num(i.value), price: priceIn(box) }; clearTimeout(stepT); stepT = setTimeout(commit, 900); }

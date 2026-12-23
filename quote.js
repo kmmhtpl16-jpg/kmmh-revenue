@@ -193,7 +193,7 @@ function jobOf(id) { return jobs.find(function (x) { return x.id === id; }); }
 function showJob(id) {
   var j = jobOf(id); if (!j) return; if (active(j)) { review(); return; }
   var h = '<p class="nm"><b>' + esc(j.cust.name) + '</b></p><p class="sub">' + (j.no ? noOf(j) + ' · ' : '') + j.lines.length + ' รายการ · รวม ' + L.money(+j.total) + '</p>';
-  if (j.state === 'done') h += j.pages ? '<button class="go big" data-share="' + esc(id) + '">แชร์ไฟล์ PDF</button><button class="wide" data-view="' + esc(id) + '">เปิดดู</button>' + (j.pages > 1 ? '<p class="sub">' + j.pages + ' หน้า</p>' : '') : '<p class="err">' + esc(j.why || 'ไฟล์หมดอายุแล้ว (เก็บ 30 วัน) เปิดใบนี้ใน ACC แทน') + '</p>';
+  if (j.state === 'done') h += j.pages ? '<button class="go big" data-share="' + esc(id) + '">แชร์ไฟล์ PDF</button><button class="wide" id="qpics" data-pics="' + esc(id) + '" disabled>กำลังเตรียมรูป…</button><button class="wide" data-view="' + esc(id) + '">เปิดดู</button>' + (j.pages > 1 ? '<p class="sub">' + j.pages + ' หน้า</p>' : '') : '<p class="err">' + esc(j.why || 'ไฟล์หมดอายุแล้ว (เก็บ 30 วัน) เปิดใบนี้ใน ACC แทน') + '</p>';
   else h += '<p class="err">' + esc(j.why || 'ใบนี้ไม่ได้บันทึกใน ACC') + '</p>' + (j.lines.length ? '<button class="go big" data-again="' + esc(id) + '">ทำใบใหม่ด้วยรายการนี้</button>' : '') + (j.no && !j.doc_no ? '<button class="wide quiet" data-hide="' + esc(id) + '">ลบออกจากรายการ</button>' : '');
   page = 'job'; open(j.state === 'done' ? j.doc_no : ST[j.state], h, true); page = 'job';
   if (j.state === 'done' && j.pages) loadFile(j);          // โหลดไว้ก่อน เพราะ iPhone ให้แชร์ได้เฉพาะทันทีที่กดปุ่ม
@@ -211,14 +211,56 @@ function fileName(doc, name) {
   return (doc || 'ใบเสนอราคา') + (c || n ? ' ' + (c || n) : '') + '.pdf';
 }
 async function loadFile(j) {
-  if (files[j.id]) return; files[j.id] = 'load';
+  if (files[j.id]) { loadPics(j.id); return; } files[j.id] = 'load';
   try {
     var f = await call('quote_live_file', { p_id: j.id }), u = f && typeof f.b64 === 'string' && f.b64.length < 7000000 ? bytes(f.b64) : null;
     if (!u || String.fromCharCode.apply(null, u.subarray(0, 5)) !== '%PDF-') { delete files[j.id]; toast('โหลดไฟล์ไม่สำเร็จ'); return; }
     files[j.id] = new File([u], fileName(f.doc_no, j.cust && j.cust.name), { type: 'application/pdf' });
-  } catch (e) { delete files[j.id]; if (!e.auth) toast('โหลดไฟล์ไม่สำเร็จ'); }
+  } catch (e) { delete files[j.id]; if (!e.auth) toast('โหลดไฟล์ไม่สำเร็จ'); if (e.auth) return; }
+  finally { if (files[j.id] !== 'load') loadPics(j.id); }          // โหลดจบจากปุ่มไหนก็ทำรูปต่อ ปุ่มรูปไม่ค้าง
 }
 function fileOf(id) { var f = files[id]; if (f && f !== 'load') return f; toast('ไฟล์กำลังโหลด กดอีกครั้ง'); if (!f) loadFile(jobOf(id)); return null; }
+// PDF → รูป JPG ครบทุกหน้า (แอปที่ไม่รับ PDF จากหน้าแชร์ เช่น LINE บน iPhone) · ทำไม่ครบ = ไม่ให้แชร์
+var PJ = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/', PICMAX = 10, pjs = null, pics = {};
+function pdfjs() {
+  if (!pjs) pjs = new Promise(function (ok, no) {
+    var t = document.createElement('script'); t.src = PJ + 'pdf.min.js'; t.crossOrigin = 'anonymous'; t.integrity = 'sha512-q+4liFwdPC/bNdhUpZx6aXDx/h77yEQtn4I1slHydcbZK34nLaR3cAeYSJshoxIOq3mjEf7xJE8YWIUHMn+oCQ=='; t.onload = ok; t.onerror = no; document.head.appendChild(t);
+  }).then(function () { return fetch(PJ + 'pdf.worker.min.js', { integrity: 'sha512-BbrZ76UNZq5BhH7LL7pn9A4TKQpQeNCHOo65/akfelcIBbcVvYWOFQKPXIrykE3qZxYjmDX573oa4Ywsc7rpTw==' }); })
+    .then(function (r) { if (!r.ok) throw new Error('worker'); return r.blob(); })
+    .then(function (b) { pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([b], { type: 'text/javascript' })); return pdfjsLib; })
+    .catch(function (e) { pjs = null; throw e; });
+  return pjs;
+}
+function picsBtn(id) {
+  var b = $('qpics'), p = pics[id]; if (!b || b.dataset.pics !== id) return;
+  b.disabled = !p || p === 'load' || p === 'many'; b.textContent = Array.isArray(p) ? 'แชร์เป็นรูป (' + p.length + ' รูป)' : p === 'many' ? 'เกิน ' + PICMAX + ' หน้า ใช้ไฟล์ PDF' : p === 'bad' ? 'ทำรูปไม่สำเร็จ กดลองใหม่' : 'กำลังเตรียมรูป…';
+}
+async function loadPics(id) {
+  var g = QGEN, f = files[id], doc = null, got = [], late = false, tm = null; if (pics[id] && pics[id] !== 'bad') { picsBtn(id); return; }
+  if (!f || f === 'load') { if (!f) { pics[id] = 'bad'; picsBtn(id); } return; }
+  pics[id] = 'load'; picsBtn(id); tm = setTimeout(function () { late = true; if (g === QGEN) { pics[id] = 'bad'; picsBtn(id); } }, 30000);
+  try {
+    var lib = await pdfjs(); doc = await lib.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise;
+    var n = doc.numPages, base = f.name.replace(/\.pdf$/, '');
+    if (n > PICMAX) { if (g === QGEN && !late) { pics[id] = 'many'; picsBtn(id); } return; }
+    for (var i = 1; i <= n; i++) {
+      var pg = await doc.getPage(i), w = pg.getViewport({ scale: 1 }).width, vp = pg.getViewport({ scale: 1654 / w }), c = document.createElement('canvas');   // กว้าง 1654 จุด = A4 ที่ 200 dpi
+      c.width = Math.round(vp.width); c.height = Math.round(vp.height); await pg.render({ canvasContext: c.getContext('2d'), viewport: vp, background: '#fff', intent: 'print' }).promise;   // print = ไม่รอจังหวะวาดจอ (จอพับ/สลับแอปแล้วไม่ค้าง)
+      var b = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.92); }); c.width = c.height = 0;
+      if (g !== QGEN || late) return; if (!b || b.size < 5000) throw new Error('page ' + i);
+      got.push(new File([b], base + (n > 1 ? ' หน้า ' + i + ' จาก ' + n : '') + '.jpg', { type: 'image/jpeg' }));
+    }
+    if (got.length !== n) throw new Error('pages');
+    if (g !== QGEN || late) return; pics[id] = got;
+  } catch (e) { if (g === QGEN && !late) pics[id] = 'bad'; } finally { clearTimeout(tm); if (doc) doc.destroy(); }
+  if (g === QGEN && !late) picsBtn(id);
+}
+async function sharePics(id) {
+  var p = pics[id]; if (!Array.isArray(p)) { loadFile(jobOf(id)); return; }
+  var d = { files: p, text: 'ใบเสนอราคา ' + p[0].name.replace(/( หน้า 1 จาก \d+)?\.jpg$/, '') };          // ข้อความไปพร้อมรูป เช่น "ใบเสนอราคา QT6912-0281 รุ่งชัย น้ำโสม"
+  try { if (navigator.canShare && !navigator.canShare(d)) delete d.text; if (navigator.canShare && navigator.canShare(d)) { await navigator.share(d); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  toast('แชร์รูปไม่ได้ ใช้ปุ่มแชร์ไฟล์ PDF แทน');          // ไม่ดาวน์โหลดทีละรูปแทน เพราะอาจได้ไม่ครบหน้า
+}
 async function share(id) {
   var f = fileOf(id); if (!f) return;
   try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; } } catch (e) { if (e.name === 'AbortError') return; }
@@ -249,7 +291,7 @@ $('sb').addEventListener('click', function (e) {
   else if (d.step) { // กดหลายทีติดกัน = ส่งครั้งเดียวหลังหยุดกด
     var box = t.closest('.ln'), i = box.querySelector('[data-f=qty]'), v = Q.num(i.value); i.value = Math.max(1, Math.round(((Q.qtyOk(v) ? v : 0) + (+d.step)) * 100) / 100);
     var ln = rowsNow()[+box.dataset.n]; if (!ln) return; pend = { n: +box.dataset.n, code: ln.code, qty: Q.num(i.value), price: Q.num(box.querySelector('[data-f=price]').value) }; clearTimeout(stepT); stepT = setTimeout(commit, 900); }
-  else if (d.job) showJob(d.job); else if (d.share) share(d.share); else if (d.view) viewFile(d.view, false); else if (d.again) again(d.again); else if (d.hide) hide(d.hide);
+  else if (d.job) showJob(d.job); else if (d.share) share(d.share); else if (d.pics) sharePics(d.pics); else if (d.view) viewFile(d.view, false); else if (d.again) again(d.again); else if (d.hide) hide(d.hide);
   else if (t.id === 'qretry') begin(); else if (t.id === 'qmore') { shut(); page = ''; $('q').focus(); }
   else if (t.id === 'qhas') seenAcc(true); else if (t.id === 'qnone') seenAcc(false);
   else if (t.id === 'qsave') { if (waiting() || live.state !== 'open') refresh(true); else confirmSave(); } else if (t.id === 'qback') review(); else if (t.id === 'qdrop') drop();
@@ -274,6 +316,6 @@ function quoteReady() { list(); }
 function quoteBar() { bar(); }
 function quoteSave() { bar(); }
 // สิทธิ์หลุด/ออกจากระบบ: ล้างใบ ชื่อลูกค้า ภาพจอ และไฟล์ออกจากหน้า (ใบที่เปิดค้างยังอยู่ที่ฐาน ล็อกอินใหม่ทำต่อได้)
-function quoteForget() { QGEN++; clearTimeout(poll); clearTimeout(stepT); clearTimeout(flushT); pend = null; opening = false; urls.forEach(function (u) { URL.revokeObjectURL(u); }); urls = []; $('sb').innerHTML = ''; $('cover').hidden = true; live = null; jobs = []; out = []; files = {}; want = null; startKey = null; starting = sending = false; pcs = null; page = ''; shotNo = 0; if (shotUrl) URL.revokeObjectURL(shotUrl); shotUrl = null; $('big').hidden = true; $('qbig').removeAttribute('src'); $('toast').hidden = true; bar(); }
+function quoteForget() { QGEN++; pics = {}; clearTimeout(poll); clearTimeout(stepT); clearTimeout(flushT); pend = null; opening = false; urls.forEach(function (u) { URL.revokeObjectURL(u); }); urls = []; $('sb').innerHTML = ''; $('cover').hidden = true; live = null; jobs = []; out = []; files = {}; want = null; startKey = null; starting = sending = false; pcs = null; page = ''; shotNo = 0; if (shotUrl) URL.revokeObjectURL(shotUrl); shotUrl = null; $('big').hidden = true; $('qbig').removeAttribute('src'); $('toast').hidden = true; bar(); }
 function quoteGate() { quoteForget(); }
 bar();

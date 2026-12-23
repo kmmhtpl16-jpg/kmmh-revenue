@@ -9,18 +9,20 @@
   function total(lines) { return lines.reduce(function (a, l) { return a + Math.round(amount(l.qty, l.price) * 100); }, 0) / 100; }
   function qtyOk(q) { return typeof q === 'number' && q > 0 && q <= 999999 && dec(q, 2); }
   function priceOk(p) { return typeof p === 'number' && p > 0 && p <= 9999999 && dec(p, 3); }
+  // ค่าบริการ: ราคาในทะเบียนติดลบ (คูปอง) = ล็อกตามทะเบียน · นอกนั้น 0 ขึ้นไป
+  function svcPriceOk(p, reg) { return typeof p === 'number' && (reg < 0 ? p === reg : p >= 0 && p <= 9999999 && dec(p, 3)); }
   function check(o) {
     if (!o || !o.cust) return 'ยังไม่เลือกลูกค้า';
     if (!Array.isArray(o.lines) || !o.lines.length) return 'ยังไม่มีสินค้าในใบ';
     if (o.lines.length > MAX) return 'ใส่ได้ไม่เกิน ' + MAX + ' รายการต่อใบ';
     for (var i = 0; i < o.lines.length; i++) {
       var l = o.lines[i];
-      if (!l || !l.code || !l.unit) return 'รายการที่ ' + (i + 1) + ' ข้อมูลไม่ครบ';
+      if (!l || !l.code || (!l.unit && !l.svc)) return 'รายการที่ ' + (i + 1) + ' ข้อมูลไม่ครบ';
       if (!qtyOk(l.qty)) return 'รายการที่ ' + (i + 1) + ' ใส่จำนวนให้ถูก';
-      if (!priceOk(l.price)) return 'รายการที่ ' + (i + 1) + ' ยังไม่มีราคา';
+      if (!(l.svc ? svcPriceOk(l.price, l.price < 0 ? l.price : 0) : priceOk(l.price))) return 'รายการที่ ' + (i + 1) + ' ยังไม่มีราคา';
     }
-    return '';
+    return total(o.lines) < 0 ? 'ยอดรวมติดลบ ลดจำนวนคูปองก่อน' : '';
   }
-  var api = { num: num, amount: amount, total: total, qtyOk: qtyOk, priceOk: priceOk, check: check, MAX: MAX };
+  var api = { num: num, amount: amount, total: total, qtyOk: qtyOk, priceOk: priceOk, svcPriceOk: svcPriceOk, check: check, MAX: MAX };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.QuoteLogic = api;
 })(typeof self !== 'undefined' ? self : this);

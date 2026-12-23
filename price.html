@@ -6,7 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>เช็กราคา — กิจมั่งมีโฮม</title>
-<meta name="theme-color" content="#1f5540">
+<meta name="theme-color" content="#2455A6">
 <link rel="icon" type="image/png" href="price-icon-180.png?v=20261221a">
 <link rel="apple-touch-icon" sizes="180x180" href="price-icon-180.png?v=20261221a">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -19,93 +19,100 @@
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
-html{background:#1f5540}
+html{background:var(--primary)}
 /* แถบทึบติดขอบบน: กัน iPhone เบลอ/จางทับหัว · ห้ามใส่ viewport-fit=cover/black-translucent: ตอนเป็นแอป หน้าจะขึ้นไปใต้นาฬิกาแล้วโดนเงาทับ + ล่างเหลือช่องว่าง */
-#topfix{position:fixed;top:0;left:0;right:0;height:max(8px,env(safe-area-inset-top));background:#1f5540;z-index:1;pointer-events:none}
-body{font:16px/1.4 "Leelawadee UI",Thonburi,Tahoma,sans-serif;background:#f3f4f1;color:#1d2b24;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+#topfix{position:fixed;top:0;left:0;right:0;height:max(8px,env(safe-area-inset-top));background:var(--primary);z-index:1;pointer-events:none}
+body{font:16px/1.4 "Leelawadee UI",Thonburi,Tahoma,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column;height:100dvh;overflow:hidden}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0}
-button:focus-visible,input:focus-visible{outline:3px solid #d79b2c;outline-offset:1px}
-header{background:#1f5540;color:#fff;padding:calc(10px + env(safe-area-inset-top)) 14px 12px}
-.top{display:flex;align-items:baseline;justify-content:space-between;gap:10px;max-width:760px;margin:auto}
-h1{font-size:19px;margin:0}
-.top small{font-size:13px;opacity:.9;text-align:right}
-.cust{display:flex;max-width:760px;margin:9px auto 0;gap:8px}
-.cust button{min-height:44px;border:1px solid #6d9583;border-radius:9px;padding:6px 12px;text-align:left}
 #cust{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.find{background:#fff;border-bottom:1px solid #d5dcd7;padding:10px 14px}
+.find{background:#fff;border-bottom:1px solid var(--border);padding:10px 14px}
 .find>div{max-width:760px;margin:auto}
-.box{display:flex;border:2px solid #1f5540;border-radius:10px;background:#fff}
+.box{display:flex;border:2px solid var(--primary);border-radius:10px;background:#fff}
 .box input{flex:1;min-width:0;border:0;background:none;padding:10px 12px;font-size:18px;outline:0}
-.box:focus-within{outline:3px solid #d79b2c;outline-offset:1px}
-.box button{min-width:46px;font-size:20px;color:#5c6b62}
-.nav{display:flex;align-items:center;gap:6px;min-height:44px;margin-top:6px!important;font-size:14px;color:#5c6b62}
+.box:focus-within{outline:3px solid var(--primary);outline-offset:1px}
+.box button{min-width:46px;font-size:20px;color:var(--text-2)}
+.nav{display:flex;align-items:center;gap:6px;min-height:44px;margin-top:6px!important;font-size:14px;color:var(--text-2)}
 .nav span{flex:1}
-.nav button{min-width:44px;min-height:44px;border:1px solid #c3cec7;border-radius:9px;color:#1f5540;padding:0 10px;font-weight:bold}
-.nav button[aria-pressed=true]{background:#1f5540;color:#fff}
+.nav button{min-width:44px;min-height:44px;border:1px solid var(--border);border-radius:9px;color:var(--primary);padding:0 10px;font-weight:bold}
+.nav button[aria-pressed=true]{background:var(--primary);color:#fff}
 .nav button:disabled{opacity:.4}
 #list{flex:1;overflow-y:auto;overflow-anchor:none;-webkit-overflow-scrolling:touch;padding-bottom:env(safe-area-inset-bottom)}
 #rows{max-width:760px;margin:auto;background:#fff}
-.r{display:block;width:100%;text-align:left;border-bottom:1px solid #dfe5e1;padding:10px 14px}
-.r.on{background:#e8f2ec}
-.r.cur{box-shadow:inset 5px 0 #d79b2c}
+.r{display:block;width:100%;text-align:left;border-bottom:1px solid var(--border);padding:10px 14px}
+.r.on{background:var(--selected)}
+.r.cur{box-shadow:inset 5px 0 var(--primary)}
 .g{display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--n),minmax(66px,auto));column-gap:12px;align-items:start}
 .g b.code{overflow-wrap:anywhere}
 .nm{margin:1px 0 0;font-size:15px;overflow-wrap:anywhere}
-.sub{margin:1px 0 0;font-size:14px;color:#5c6b62}
-.warn{color:#9a4a00}
+.sub{margin:1px 0 0;font-size:14px;color:var(--text-2)}
+.warn{color:var(--warn)}
 .v{text-align:right;font-variant-numeric:tabular-nums}
-.v i{display:block;font-style:normal;font-size:13px;color:#5c6b62}
+.v i{display:block;font-style:normal;font-size:13px;color:var(--text-2)}
 .v b{white-space:nowrap}
-.v.no b{font-weight:normal;font-size:14px;color:#6b776f}
-.v.use b{background:#1f5540;color:#fff;border-radius:6px;padding:1px 6px;margin-right:-6px}
-.tag{display:block;font-size:12px;color:#9a4a00}
-.pk{margin-top:7px;padding-top:7px;border-top:1px dashed #cfd8d2;font-size:15px}
-.msg{padding:40px 20px;text-align:center;color:#5c6b62}
+.v.no b{font-weight:normal;font-size:14px;color:var(--text-2)}
+.v.use b{background:var(--primary);color:#fff;border-radius:6px;padding:1px 6px;margin-right:-6px}
+.tag{display:block;font-size:12px;color:var(--warn)}
+.pk{margin-top:7px;padding-top:7px;border-top:1px dashed var(--border);font-size:15px}
+.msg{padding:40px 20px;text-align:center;color:var(--text-2)}
 .cover{position:fixed;inset:0;background:#0008;display:flex;align-items:flex-end;justify-content:center;z-index:5}
 .cover[hidden]{display:none}
 .sheet{background:#fff;width:100%;max-width:760px;max-height:88dvh;border-radius:16px 16px 0 0;display:flex;flex-direction:column}
 .sheet.full{height:88dvh}
+/* แป้นพิมพ์ขึ้น: แผ่นอยู่เหนือแป้น */
+.cover{padding-bottom:var(--kb)}
+.sheet,.sheet.full{max-height:calc(100dvh - var(--kb) - 24px)}
 .sh{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:14px 16px 8px}
 .sh h2{font-size:18px;margin:0;overflow-wrap:anywhere}
-.sh button{min-width:44px;min-height:44px;margin:-6px -8px 0 0;font-size:22px;color:#5c6b62}
+.sh button{min-width:44px;min-height:44px;margin:-6px -8px 0 0;font-size:22px;color:var(--text-2)}
 .sb{overflow-y:auto;padding:0 16px calc(20px + env(safe-area-inset-bottom))}
 table{border-collapse:collapse;width:100%;margin:8px 0 14px;font-variant-numeric:tabular-nums}
-th,td{padding:8px 5px;border-bottom:1px solid #e0e6e2;text-align:right;font-size:15px}
+th,td{padding:8px 5px;border-bottom:1px solid var(--border);text-align:right;font-size:15px}
 th:first-child,td:first-child{text-align:left}
-th{font-weight:normal;color:#5c6b62;font-size:13px}
-td.use{background:#1f5540;color:#fff;font-weight:bold}
-.wide{width:100%;min-height:46px;border:1px solid #1f5540;border-radius:10px;color:#1f5540;font-weight:bold;margin:4px 0 12px}
-.ci{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;padding:11px 2px;border-bottom:1px solid #e0e6e2}
-.ci span:last-child{white-space:nowrap;color:#1f5540;font-weight:bold;font-size:14px}
-.old{background:#ffe7c2;color:#6b3a00;padding:9px 14px;font-size:14px;text-align:center}
+th{font-weight:normal;color:var(--text-2);font-size:13px}
+td.use{background:var(--primary);color:#fff;font-weight:bold}
+.wide{width:100%;min-height:46px;border:1px solid var(--primary);border-radius:10px;color:var(--primary);font-weight:bold;margin:4px 0 12px}
+.ci{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;padding:11px 2px;border-bottom:1px solid var(--border)}
+.ci>span:first-child{min-width:0;overflow-wrap:anywhere}
+.ci span:last-child{white-space:nowrap;color:var(--primary);font-weight:bold;font-size:14px}
+.old{background:var(--warn-bg);color:var(--warn);padding:9px 14px;font-size:14px;text-align:center}
 .old[hidden],#gate[hidden]{display:none}
-#gate{position:fixed;inset:0;z-index:9;background:#1f5540;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center}
-#gate input{width:200px;min-height:52px;border:0;border-radius:10px;text-align:center;font-size:24px;letter-spacing:.3em;color:#1d2b24;background:#fff}
+#gate{position:fixed;inset:0;z-index:9;background:var(--primary);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center}
+#gate input{width:200px;min-height:52px;border:0;border-radius:10px;text-align:center;font-size:24px;letter-spacing:.3em;color:var(--text);background:#fff}
 #gate button{width:200px;min-height:48px;border:1px solid #fff;border-radius:10px;font-weight:bold}
 #gate p{margin:0;min-height:1.4em}
-#out{font-size:14px;text-decoration:underline;min-height:44px;color:#5c6b62;display:block;margin:20px auto 0}
+#out{font-size:14px;text-decoration:underline;min-height:44px;color:var(--text-2);display:block;margin:20px auto 0}
 </style>
-<link rel="stylesheet" href="quote.css?v=20261223a">
+<link rel="stylesheet" href="theme.css?v=20261223x">
+<link rel="stylesheet" href="quote.css?v=20261223x">
 </head>
-<body>
+<body data-module="quote">
 <div id="topfix" aria-hidden="true"></div>
 <header>
-  <div class="top"><h1>เช็กราคา</h1><small id="asof">กำลังโหลด</small></div>
-  <div class="cust"><button id="cust">ยังไม่เลือกลูกค้า</button><button id="custx" hidden>ล้าง</button></div>
+  <div class="top"><button id="menub" type="button" aria-label="เปิดเมนูหลัก" aria-haspopup="dialog" aria-expanded="false" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div class="brand"><h1>ACC-BILLING</h1><p>กิจมั่งมีโฮม</p></div><small id="asof">กำลังโหลด</small></div>
 </header>
+<div id="tabs" role="tablist" aria-label="ใบเสนอราคา"><button id="tprice" type="button" role="tab" aria-controls="pprice" aria-selected="true">เช็กราคา</button><button id="tsvc" type="button" role="tab" aria-controls="psvc" aria-selected="false" tabindex="-1" hidden>ค่าบริการ</button><button id="bhist" type="button" role="tab" aria-controls="jobs" aria-selected="false" tabindex="-1">ใบที่ออก</button></div>
+<div id="pane">
+<div id="pprice" role="tabpanel" aria-labelledby="tprice">
 <div class="old" id="old" role="status" hidden></div>
+  <div class="cust"><button id="cust">ยังไม่เลือกลูกค้า</button><button id="custx" hidden>ล้าง</button></div>
 <div class="find">
   <div class="box"><input id="q" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="รหัส ชื่อ หรือบาร์โค้ด" aria-label="ค้นหาสินค้า"><button id="qx" aria-label="ล้างคำค้น" hidden>✕</button></div>
   <div class="nav"><span id="info" aria-live="polite">พิมพ์รหัสคร่าว ๆ ไม่ต้องมีขีด แล้วเลื่อนดูต่อได้</span><button id="only" aria-pressed="false" hidden>เฉพาะที่ตรง</button><button id="prev" aria-label="รายการที่ตรงก่อนหน้า" hidden>▲</button><button id="next" aria-label="รายการที่ตรงถัดไป" hidden>▼</button></div>
 </div>
 <main id="list"><div id="rows"><p class="msg">กำลังโหลดราคา</p></div></main>
-<div id="bar"><button id="bopen" class="empty">ใบเสนอราคา</button><button id="bhist">ใบที่ออก</button></div>
+</div>
+<div id="psvc" class="panel" role="tabpanel" aria-labelledby="tsvc" hidden><div class="find"><div class="box"><input id="sq" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="รหัสหรือชื่อค่าบริการ" aria-label="ค้นหาค่าบริการ"><button id="sqx" aria-label="ล้างคำค้น" hidden>✕</button></div></div><div id="slist"></div></div>
+<div id="jobs" class="panel" role="tabpanel" aria-labelledby="bhist" tabindex="-1" hidden></div>
+</div>
+<div id="bar"><button id="bopen" class="empty">ใบเสนอราคา</button></div>
 <div id="toast" role="status" hidden></div>
 <div class="cover" id="cover" hidden><section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="st"><div class="sh"><h2 id="st"></h2><button id="close" aria-label="ปิด">✕</button></div><div class="sb" id="sb"></div></section></div>
-<section id="gate"><h2 style="margin:0">เช็กราคา</h2><p id="gmsg">กำลังตรวจสิทธิ์</p><input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="PIN" hidden><button id="gin" hidden>เข้าดูราคา</button><button id="gout" hidden>เปลี่ยนบัญชี</button><p id="gerr" role="alert"></p></section>
+<section id="gate"><h2 style="margin:0">ACC-BILLING<br><small style="font-weight:normal">กิจมั่งมีโฮม · ใบเสนอราคา</small></h2><p id="gmsg">กำลังตรวจสิทธิ์</p><input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="PIN" hidden><button id="gin" hidden>เข้าดูราคา</button><button id="gout" hidden>เปลี่ยนบัญชี</button><p id="gerr" role="alert"></p></section>
+<script src="shop-config.js?v=20261223x"></script><script src="menu-config.js?v=20261223x"></script>
+<script src="menu.js?v=20261223x"></script>
 <script src="price-logic.js?v=20261221a"></script>
-<script src="quote-logic.js?v=20261222a"></script>
+<script src="quote-logic.js?v=20261223x"></script>
 <script>
 'use strict';
 var L = PriceLogic, $ = function (id) { return document.getElementById(id); };
@@ -183,7 +190,7 @@ function detail(i) {
     var x = cust ? L.resolve(u.p, cust.lev) : null;
     return '<tr><td>' + (u.base ? esc(u.unit) : packText(p, u)) + '</td>' + u.p.map(function (v, k) { return '<td' + (x && x.from === k + 1 ? ' class="use"' : '') + '>' + (v > 0 ? L.money(v) : '–') + '</td>'; }).join('') + '</tr>';
   }).join('') + '</table>';
-  if (cust) h += '<p class="sub">แถบเขียว = ราคาของ ' + esc(cust.name) + '</p>';
+  if (cust) h += '<p class="sub">แถบน้ำเงิน = ราคาของ ' + esc(cust.name) + '</p>';
   h += '<table><tr><th>คงเหลือ</th><th>' + esc(p.unit) + '</th></tr><tr><td>ยอดรวมในทะเบียนสินค้า</td><td>' + L.qty(p.bal) + '</td></tr>' + p.stores.map(function (s) { return '<tr><td>' + esc(s.name) + '</td><td>' + L.qty(s.q) + '</td></tr>'; }).join('') + '</table>';
   if (L.stockClash(p)) h += '<p class="sub warn">ใน ACC ยอดรวมกับยอดรายคลังไม่ตรงกัน ควรนับของจริงก่อนรับปากลูกค้า</p>';
   h += '<button class="wide" id="cost">แสดงทุน</button><div id="costs" hidden><table><tr><th>ทุนที่ตั้งไว้ใน ACC</th><th>บาท</th></tr><tr><td>' + esc(p.unit) + '</td><td>' + (p.cost > 0 ? L.money(p.cost) : 'ไม่ได้ตั้ง') + '</td></tr>' + p.packs.map(function (u) { return '<tr><td>' + packText(p, u) + '</td><td>' + (u.costs.filter(function (c) { return c > 0; }).map(L.money).join(' / ') || 'ไม่ได้ตั้ง') + '</td></tr>'; }).join('') + '</table></div>';
@@ -226,10 +233,10 @@ function gate(msg, deny) {
   $('cust').textContent = 'ยังไม่เลือกลูกค้า'; $('custx').hidden = true; nav();
   $('gate').hidden = false; $('gmsg').textContent = msg; $('gerr').textContent = '';
   $('pin').hidden = $('gin').hidden = !!deny; $('gout').hidden = !deny;
-  Qh('quoteGate', !!deny);
+  Qh('quoteGate', !!deny); Qh('menuRole', null);
 }
 function useRole(r) {
-  if (r === 'owner') { GEN++; ready = true; $('gate').hidden = true; $('rows').innerHTML = '<p class="msg">กำลังโหลดราคา</p>'; load(); }
+  if (r === 'owner') { GEN++; ready = true; $('gate').hidden = true; Qh('menuRole', r); $('rows').innerHTML = '<p class="msg">กำลังโหลดราคา</p>'; load(); }
   else if (r) gate('หน้านี้สำหรับเจ้าของเท่านั้น', true);
   else gate('สำหรับเจ้าของเท่านั้น ใส่ PIN');
 }
@@ -305,6 +312,6 @@ setInterval(function () { if (ready) { offline(); showAge(); } }, 30 * 1000);
   useRole(await RevAuth.currentRole(sb));
 })();
 </script>
-<script src="quote.js?v=20261223d"></script>
+<script src="quote.js?v=20261223x"></script>
 </body>
 </html>

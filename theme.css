@@ -1,0 +1,60 @@
+/* ชุดสีกลาง Corporate Blue (คุณหลิงสั่ง 23 ธ.ค. 69) · ทุกหน้า/โมดูลใหม่ใช้ตัวแปรนี้ ห้ามใส่รหัสสีตรง ๆ ใน component */
+:root{
+  --primary:#2455A6;--primary-dark:#163D78;--bg:#F4F6F9;--surface:#FFFFFF;--text:#242A3A;--text-2:#687084;--border:#DFE2EB;--selected:#EAF1FC;--money:#D9F7FB;
+  --error:#B3261E;--error-bg:#FDECEA;--warn:#9A4A00;--warn-bg:#FFE9CC;--warn-dot:#E07B00;--ok:#1F7A4D;--on-primary:#FFFFFF;--kb:0px}
+/* หัวเว็บ */
+header{background:var(--primary);color:var(--on-primary);padding:calc(4px + env(safe-area-inset-top)) 10px 4px}
+.top{display:flex;align-items:center;gap:6px;max-width:760px;margin:auto}
+#menub{flex:none;width:44px;height:44px;border-radius:10px;display:grid;place-items:center;margin-left:-4px}
+#menub[hidden]{display:none}
+#menub svg{width:24px;height:24px}
+.brand{flex:1;min-width:0;line-height:1.2}
+.brand h1{font-size:17px;margin:0;letter-spacing:.02em}
+.brand p{margin:0;font-size:13px}
+.top small{flex:none;max-width:44%;font-size:12px;line-height:1.3;text-align:right}
+/* แท็บด้านบน + พื้นที่ของแต่ละแท็บ */
+#tabs{flex:none;display:flex;background:var(--surface);border-bottom:1px solid var(--border)}
+#tabs button{flex:1;max-width:380px;min-height:48px;color:var(--text-2);border-bottom:3px solid transparent}
+#tabs button[aria-selected=true]{color:var(--primary);font-weight:bold;border-bottom-color:var(--primary)}
+#tabs button:focus-visible{outline-offset:-3px}
+@media (min-width:760px){#tabs{justify-content:center}}
+#pane{flex:1;min-height:0;position:relative}
+#pprice{height:100%;display:flex;flex-direction:column}
+.panel{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;background:var(--surface);outline:0}
+.panel[hidden],#tabs button[hidden]{display:none}
+#psvc:not([hidden]){display:flex;flex-direction:column;overflow:hidden}
+#psvc .find{flex:none}
+#slist{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#slist>*{max-width:760px;margin-left:auto;margin-right:auto}
+#slist .ci{padding-left:14px;padding-right:14px}
+.neg,.ci span.neg:last-child{color:var(--error)}
+.fix{min-height:44px;display:flex;align-items:center;justify-content:flex-end;font-variant-numeric:tabular-nums}
+#jobs>*{max-width:760px;margin-left:auto;margin-right:auto}
+#jobs .state{padding:12px 14px 4px;margin-top:0;margin-bottom:0}
+#jobs .ci{padding-left:14px;padding-right:14px}
+.cust{display:flex;gap:8px;background:var(--surface);padding:10px 14px 0}
+.cust button{min-height:44px;border:1px solid var(--border);border-radius:9px;padding:6px 12px;text-align:left}
+#custx{color:var(--primary);font-weight:bold}
+button:focus-visible,input:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
+header button:focus-visible,#gate button:focus-visible,#gate input:focus-visible{outline-color:#fff}
+/* เมนูซ้าย */
+#drawer{position:fixed;inset:0;z-index:7;background:rgba(22,30,48,.55);animation:dfade .18s}
+#drawer[hidden]{display:none}
+#dpanel{width:84%;max-width:360px;height:100%;background:var(--surface);color:var(--text);display:flex;flex-direction:column;box-shadow:4px 0 24px rgba(0,0,0,.25);animation:dslide .2s ease-out}
+.dh{flex:none;display:flex;align-items:center;gap:8px;background:var(--primary-dark);color:var(--on-primary);padding:calc(8px + env(safe-area-inset-top)) 6px 8px 16px}
+.dh h2{flex:1;margin:0;font-size:18px}
+.dh button{width:44px;height:44px;font-size:20px}
+.dh button:focus-visible{outline-color:#fff;outline-offset:-3px}
+#dnav{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:8px 8px calc(16px + env(safe-area-inset-bottom))}
+.dg{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:6px 10px;text-align:left;font-weight:bold;font-size:17px;border-radius:10px}
+.dg .ltr{flex:none;width:32px;height:32px;border-radius:8px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center}
+.dg .nm2{flex:1}
+.dg svg{width:18px;height:18px;color:var(--text-2);transition:transform .15s}
+.dg[aria-expanded=true] svg{transform:rotate(90deg)}
+#dnav ul{list-style:none;margin:0 0 8px;padding:0 0 0 27px}
+#dnav ul[hidden]{display:none}
+.di{display:flex;align-items:center;width:100%;min-height:48px;padding:6px 14px;text-align:left;border-left:3px solid var(--border)}
+.di[aria-current=page]{background:var(--selected);color:var(--primary-dark);font-weight:bold;border-left-color:var(--primary);border-radius:0 10px 10px 0}
+@keyframes dslide{from{transform:translateX(-100%)}}
+@keyframes dfade{from{background:rgba(22,30,48,0)}}
+@media (prefers-reduced-motion:reduce){#drawer,#dpanel{animation:none}.dg svg{transition:none}}

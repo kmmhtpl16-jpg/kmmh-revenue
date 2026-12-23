@@ -151,7 +151,7 @@ function review() {
 function refresh(force) {
   if ($('cover').hidden) page = ''; if (page !== 'live' || !$('qlines')) return;
   var v = rowsNow(), ed = editable(), w = waiting(), st = live ? live.state : 'wait', bad = live && live.steps.length ? live.steps[live.steps.length - 1] : null, chk = st === 'check', lost = live && !chk && live.beat_age > 120, tot = Q.total(v);
-  $('qtop').innerHTML = '<p class="nm"><b>' + esc(live ? live.cust.name : cust.name) + '</b></p><p class="state ' + (lost || chk ? 'lost' : w || st !== 'open' ? 'work' : 'ok') + '">' + (lost ? 'คอมที่ร้านเงียบไปเกิน 2 นาที' : st === 'open' ? (w ? 'ACC กำลังกรอกตาม' : 'ตรงกับจอ ACC แล้ว') : ST[st]) + '</p>' + (chk ? '<p class="err">' + esc(live.why || '') + '</p>' : '') + (bad && bad.state === 'bad' && !w && !chk ? '<p class="err">ขั้นล่าสุดไม่ผ่าน: ' + esc((live.steps.filter(function (s) { return s.state === 'bad' && (s.why || '').indexOf('ไม่ได้ทำ เพราะ') < 0; }).pop() || bad).why) + '</p>' : '');
+  $('qtop').innerHTML = '<p class="nm"><b>' + esc(live ? live.cust.name : cust.name) + '</b></p>' + (live && live.no ? '<p class="sub">' + noOf(live) + '</p>' : '') + '<p class="state ' + (lost || chk ? 'lost' : w || st !== 'open' ? 'work' : 'ok') + '">' + (lost ? 'คอมที่ร้านเงียบไปเกิน 2 นาที' : st === 'open' ? (w ? 'ACC กำลังกรอกตาม' : 'ตรงกับจอ ACC แล้ว') : ST[st]) + '</p>' + (chk ? '<p class="err">' + esc(live.why || '') + '</p>' : '') + (bad && bad.state === 'bad' && !w && !chk ? '<p class="err">ขั้นล่าสุดไม่ผ่าน: ' + esc((live.steps.filter(function (s) { return s.state === 'bad' && (s.why || '').indexOf('ไม่ได้ทำ เพราะ') < 0; }).pop() || bad).why) + '</p>' : '');
   $('qshotmsg').textContent = shotUrl ? 'แตะภาพเพื่อขยาย' : 'รอภาพจอ ACC';
   var a = document.activeElement, typing = pend || a && a.closest && a.closest('#qlines,#qend') && a.tagName === 'INPUT', sig = JSON.stringify([v, ed, w, st, lost, live && live.note]);
   if (typing || (!force && sig === seen)) return; seen = sig;
@@ -187,14 +187,22 @@ async function seenAcc(has) {
 }
 
 /* ---------- ใบที่จบแล้ว ---------- */
+// หมายเลขกำกับใบจากมือถือ (คนละอย่างกับเลข QT ของ ACC ซึ่งได้ตอนบันทึก)
+function noOf(j) { return j && j.no ? 'ใบมือถือ ' + String(j.no).padStart(4, '0') : ''; }
 function jobOf(id) { return jobs.find(function (x) { return x.id === id; }); }
 function showJob(id) {
   var j = jobOf(id); if (!j) return; if (active(j)) { review(); return; }
-  var h = '<p class="nm"><b>' + esc(j.cust.name) + '</b></p><p class="sub">' + j.lines.length + ' รายการ · รวม ' + L.money(+j.total) + '</p>';
+  var h = '<p class="nm"><b>' + esc(j.cust.name) + '</b></p><p class="sub">' + (j.no ? noOf(j) + ' · ' : '') + j.lines.length + ' รายการ · รวม ' + L.money(+j.total) + '</p>';
   if (j.state === 'done') h += j.pages ? '<button class="go big" data-share="' + esc(id) + '">แชร์ไฟล์ PDF</button><button class="wide" data-view="' + esc(id) + '">เปิดดู</button>' + (j.pages > 1 ? '<p class="sub">' + j.pages + ' หน้า</p>' : '') : '<p class="err">' + esc(j.why || 'ไฟล์หมดอายุแล้ว (เก็บ 30 วัน) เปิดใบนี้ใน ACC แทน') + '</p>';
-  else h += '<p class="err">' + esc(j.why || 'ใบนี้ไม่ได้บันทึกใน ACC') + '</p>' + (j.lines.length ? '<button class="go big" data-again="' + esc(id) + '">ทำใบใหม่ด้วยรายการนี้</button>' : '');
+  else h += '<p class="err">' + esc(j.why || 'ใบนี้ไม่ได้บันทึกใน ACC') + '</p>' + (j.lines.length ? '<button class="go big" data-again="' + esc(id) + '">ทำใบใหม่ด้วยรายการนี้</button>' : '') + (j.no && !j.doc_no ? '<button class="wide quiet" data-hide="' + esc(id) + '">ลบออกจากรายการ</button>' : '');
   page = 'job'; open(j.state === 'done' ? j.doc_no : ST[j.state], h, true); page = 'job';
   if (j.state === 'done' && j.pages) loadFile(j);          // โหลดไว้ก่อน เพราะ iPhone ให้แชร์ได้เฉพาะทันทีที่กดปุ่ม
+}
+// ลบใบที่ทิ้ง/ไม่สำเร็จออกจากรายการ (ฐานกันใบที่บันทึกใน ACC แล้วอีกชั้น)
+async function hide(id) {
+  var j = jobOf(id), g = QGEN; if (!j || active(j) || !confirm('ลบ ' + noOf(j) + ' ออกจากรายการ?')) return;
+  try { await call('quote_live_hide', { p_id: id }); if (g !== QGEN) return; LSEQ++; jobs = jobs.filter(function (x) { return x.id !== id; }); if (live && live.id === id) live = null; toast('ลบแล้ว'); bar(); if (page === 'job') jobList(); }
+  catch (e) { if (!e.auth) toast(why(e, 'ต่อเน็ตไม่ได้ ยังไม่ได้ลบ')); }
 }
 async function loadFile(j) {
   if (files[j.id]) return; files[j.id] = 'load';
@@ -215,7 +223,7 @@ function viewFile(id, dl) {
   var a = document.createElement('a'); a.href = URL.createObjectURL(f); urls.push(a.href); if (dl) a.download = f.name; else a.target = '_blank'; a.rel = 'noopener'; a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
 }
 function jobList() {
-  page = 'list'; open('ใบที่ออก', (pcs ? '<p class="state ' + (pcReady() ? 'ok' : 'lost') + '">คอมที่ร้าน: ' + esc(pcReady() ? 'พร้อม' : pcWhy()) + '</p>' : '') + (jobs.length ? jobs.map(function (j) { return '<button class="ci" data-job="' + esc(j.id) + '"><span>' + esc(j.cust.name) + '<br><span class="sub">' + (j.doc_no ? esc(j.doc_no) + ' · ' : '') + j.lines.length + ' รายการ</span></span><span style="text-align:right">' + L.money(+j.total) + '<br>' + ST[j.state] + '</span></button>'; }).join('') : '<p class="msg">ยังไม่มีใบที่ออกจากมือถือ (เก็บ 30 วัน)</p>'), true); page = 'list';
+  page = 'list'; open('ใบที่ออก', (pcs ? '<p class="state ' + (pcReady() ? 'ok' : 'lost') + '">คอมที่ร้าน: ' + esc(pcReady() ? 'พร้อม' : pcWhy()) + '</p>' : '') + (jobs.length ? jobs.map(function (j) { return '<button class="ci" data-job="' + esc(j.id) + '"><span>' + esc(j.cust.name) + '<br><span class="sub">' + (j.doc_no ? esc(j.doc_no) + ' · ' : '') + (j.no ? noOf(j) + ' · ' : '') + j.lines.length + ' รายการ</span></span><span style="text-align:right">' + L.money(+j.total) + '<br>' + ST[j.state] + '</span></button>'; }).join('') : '<p class="msg">ยังไม่มีใบที่ออกจากมือถือ (เก็บ 30 วัน)</p>'), true); page = 'list';
 }
 async function again(id) { if (opening) return; opening = true; var g = QGEN; try { await again1(id); } finally { if (g === QGEN) opening = false; } }
 async function again1(id) {
@@ -235,7 +243,7 @@ $('sb').addEventListener('click', function (e) {
   else if (d.step) { // กดหลายทีติดกัน = ส่งครั้งเดียวหลังหยุดกด
     var box = t.closest('.ln'), i = box.querySelector('[data-f=qty]'), v = Q.num(i.value); i.value = Math.max(1, Math.round(((Q.qtyOk(v) ? v : 0) + (+d.step)) * 100) / 100);
     var ln = rowsNow()[+box.dataset.n]; if (!ln) return; pend = { n: +box.dataset.n, code: ln.code, qty: Q.num(i.value), price: Q.num(box.querySelector('[data-f=price]').value) }; clearTimeout(stepT); stepT = setTimeout(commit, 900); }
-  else if (d.job) showJob(d.job); else if (d.share) share(d.share); else if (d.view) viewFile(d.view, false); else if (d.again) again(d.again);
+  else if (d.job) showJob(d.job); else if (d.share) share(d.share); else if (d.view) viewFile(d.view, false); else if (d.again) again(d.again); else if (d.hide) hide(d.hide);
   else if (t.id === 'qretry') begin(); else if (t.id === 'qmore') { shut(); page = ''; $('q').focus(); }
   else if (t.id === 'qhas') seenAcc(true); else if (t.id === 'qnone') seenAcc(false);
   else if (t.id === 'qsave') { if (waiting() || live.state !== 'open') refresh(true); else confirmSave(); } else if (t.id === 'qback') review(); else if (t.id === 'qdrop') drop();

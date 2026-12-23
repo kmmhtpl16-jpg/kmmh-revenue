@@ -12,6 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="เช็กราคา">
 <!-- เฉพาะเจ้าของ: ล็อกอิน PIN ผ่าน RevAuth · ข้อมูลมาจาก price_snapshot_get ซึ่งฐานเช็ก is_owner() เองทุกครั้ง
+     ใบเสนอราคา: ส่ง/ดู/ยกเลิก/โหลดไฟล์ ผ่าน quote_live_* ซึ่งฐานเช็ก is_owner() เองทุกครั้ง · คอมร้านเป็นคนกรอก ACC
      ราคา/ทุน/ชื่อลูกค้าอยู่ในหน่วยความจำหน้าเว็บเท่านั้น ไม่เก็บลงเครื่อง -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/dist/umd/supabase.min.js" integrity="sha384-dl/4LkSyQ4uEucc48NM6VDZLAjLLq9yMzZ5JLXumBq7Ld33XBof73hseOqPhO89+" crossorigin="anonymous"></script>
 <script src="revauth.js?v=2"></script>
@@ -85,6 +86,7 @@ td.use{background:#1f5540;color:#fff;font-weight:bold}
 #gate p{margin:0;min-height:1.4em}
 #out{font-size:14px;text-decoration:underline;min-height:44px;color:#5c6b62;display:block;margin:20px auto 0}
 </style>
+<link rel="stylesheet" href="quote.css?v=20261223a">
 </head>
 <body>
 <div id="topfix" aria-hidden="true"></div>
@@ -98,13 +100,18 @@ td.use{background:#1f5540;color:#fff;font-weight:bold}
   <div class="nav"><span id="info" aria-live="polite">พิมพ์รหัสคร่าว ๆ ไม่ต้องมีขีด แล้วเลื่อนดูต่อได้</span><button id="only" aria-pressed="false" hidden>เฉพาะที่ตรง</button><button id="prev" aria-label="รายการที่ตรงก่อนหน้า" hidden>▲</button><button id="next" aria-label="รายการที่ตรงถัดไป" hidden>▼</button></div>
 </div>
 <main id="list"><div id="rows"><p class="msg">กำลังโหลดราคา</p></div></main>
+<div id="bar"><button id="bopen" class="empty">ใบเสนอราคา</button><button id="bhist">ใบที่ออก</button></div>
+<div id="toast" role="status" hidden></div>
 <div class="cover" id="cover" hidden><section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="st"><div class="sh"><h2 id="st"></h2><button id="close" aria-label="ปิด">✕</button></div><div class="sb" id="sb"></div></section></div>
 <section id="gate"><h2 style="margin:0">เช็กราคา</h2><p id="gmsg">กำลังตรวจสิทธิ์</p><input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="PIN" hidden><button id="gin" hidden>เข้าดูราคา</button><button id="gout" hidden>เปลี่ยนบัญชี</button><p id="gerr" role="alert"></p></section>
 <script src="price-logic.js?v=20261221a"></script>
+<script src="quote-logic.js?v=20261222a"></script>
 <script>
 'use strict';
 var L = PriceLogic, $ = function (id) { return document.getElementById(id); };
 var P = [], C = [], cust = null, view = [], from = 0, to = 0, hits = [], hitSet = new Set(), how = null, at = -1, only = false, back = null, STEP = 60;
+// เรียกส่วนใบเสนอราคา (quote.js โหลดทีหลัง) ถ้ายังไม่โหลดก็ข้าม
+function Qh(f, a) { if (typeof window[f] === 'function') window[f](a); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
 function levels() { return cust && L.levelOf(cust.lev) === 4 ? [1, 2, 4] : [1, 2]; }
 function cell(prices, lv, label) {
@@ -172,7 +179,7 @@ function open(title, html, full) { if ($('cover').hidden) back = document.active
 function shut() { $('cover').hidden = true; $('sb').innerHTML = ''; if (pending) { var d = pending; pending = null; apply(d); } if (back && back.isConnected) back.focus({ preventScroll: true }); }
 function detail(i) {
   var p = P[i], all = [{ unit: p.unit, pack: 1, p: p.p, base: true }].concat(p.packs);
-  var h = '<p class="nm">' + esc(p.name) + '</p><p class="sub">' + esc(p.grp) + (p.bar ? ' · บาร์โค้ด ' + esc(p.bar) : '') + '</p><table><tr><th>หน่วย</th><th>ราคา 1</th><th>ราคา 2</th><th>ราคา 3</th><th>ราคา 4</th></tr>' + all.map(function (u) {
+  var h = '<p class="nm">' + esc(p.name) + '</p><p class="sub">' + esc(p.grp) + (p.bar ? ' · บาร์โค้ด ' + esc(p.bar) : '') + '</p>' + (typeof addHtml === 'function' ? addHtml(i) : '') + '<table><tr><th>หน่วย</th><th>ราคา 1</th><th>ราคา 2</th><th>ราคา 3</th><th>ราคา 4</th></tr>' + all.map(function (u) {
     var x = cust ? L.resolve(u.p, cust.lev) : null;
     return '<tr><td>' + (u.base ? esc(u.unit) : packText(p, u)) + '</td>' + u.p.map(function (v, k) { return '<td' + (x && x.from === k + 1 ? ' class="use"' : '') + '>' + (v > 0 ? L.money(v) : '–') + '</td>'; }).join('') + '</tr>';
   }).join('') + '</table>';
@@ -202,8 +209,8 @@ $('prev').onclick = function () { go(-1); }; $('next').onclick = function () { g
 $('only').onclick = function () { only = !only; show(hits[at]); };
 $('list').onscroll = function () { if (!grow.w) { grow.w = 1; requestAnimationFrame(function () { grow.w = 0; grow(); }); } };
 $('rows').onclick = function (e) { var r = e.target.closest('.r'); if (r) detail(+r.dataset.i); };
-$('sb').addEventListener('click', function (e) { var c = e.target.closest('.ci'); if (c) { var id = C[+c.dataset.c].id; shut(); setCust(byId(id)); if (!cust) $('cust').textContent = 'ลูกค้ารายนี้ไม่มีใน ACC แล้ว เลือกใหม่'; } });
-$('cust').onclick = pick; $('custx').onclick = function () { setCust(null); };
+$('sb').addEventListener('click', function (e) { var c = e.target.closest('.ci'); if (c && c.dataset.c) { var id = C[+c.dataset.c].id, bk = pick.back; pick.back = false; shut(); setCust(byId(id)); if (!cust) $('cust').textContent = 'ลูกค้ารายนี้ไม่มีใน ACC แล้ว เลือกใหม่'; Qh('quoteSave'); if (bk) review(); } });
+$('cust').onclick = function () { pick.back = false; pick(); }; $('custx').onclick = function () { setCust(null); Qh('quoteSave'); };
 $('close').onclick = shut; $('cover').onclick = function (e) { if (e.target === this) shut(); };
 document.onkeydown = function (e) { if (e.key === 'Escape' && !$('cover').hidden) shut(); };
 /* ---------- ล็อกอินเจ้าของ + โหลดราคา ---------- */
@@ -219,6 +226,7 @@ function gate(msg, deny) {
   $('cust').textContent = 'ยังไม่เลือกลูกค้า'; $('custx').hidden = true; nav();
   $('gate').hidden = false; $('gmsg').textContent = msg; $('gerr').textContent = '';
   $('pin').hidden = $('gin').hidden = !!deny; $('gout').hidden = !deny;
+  Qh('quoteGate', !!deny);
 }
 function useRole(r) {
   if (r === 'owner') { GEN++; ready = true; $('gate').hidden = true; $('rows').innerHTML = '<p class="msg">กำลังโหลดราคา</p>'; load(); }
@@ -234,7 +242,7 @@ async function signIn() {
     useRole(await RevAuth.currentRole(sb));
   } finally { busy = false; }
 }
-async function signOut() { gate('กำลังออกจากระบบ', true); $('gout').hidden = true; await RevAuth.logout(sb); location.reload(); }
+async function signOut() { Qh('quoteForget'); gate('กำลังออกจากระบบ', true); $('gout').hidden = true; await RevAuth.logout(sb); location.reload(); }
 function showAge() {
   if (!readAt) return;
   var h = (Date.now() - new Date(readAt).getTime()) / 36e5;
@@ -249,14 +257,14 @@ function apply(d) {
   readAt = d.read_at;
   $('asof').textContent = 'ข้อมูล ACC ณ ' + new Date(readAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' น.';
   showAge();
-  if (first) { if ($('q').value.trim()) find(); else show(null); return; }
+  if (first) { if ($('q').value.trim()) find(); else show(null); Qh('quoteReady'); return; }
   cust = cid ? byId(cid) : null;                         // ระดับราคาอาจเปลี่ยน ใช้ค่าจากชุดใหม่
   $('cust').textContent = cust ? cust.name + ' · ' + levText(cust) : cid ? 'ลูกค้าเดิมไม่มีใน ACC แล้ว เลือกใหม่' : 'ยังไม่เลือกลูกค้า'; $('custx').hidden = !cust;
   var r = L.search(P, $('q').value); hits = r.idx; how = r.how; hitSet = new Set(hits); if (!hits.length) only = false;
   at = hits.length ? Math.max(0, hits.findIndex(function (i) { return P[i].code === cur; })) : -1;
   view = $('q').value.trim() && !hits.length ? [] : only ? hits : ALL;
   var k = view.findIndex(function (i) { return P[i].code >= code; });
-  draw(k < 0 ? view.length - 1 : k, off); nav();
+  draw(k < 0 ? view.length - 1 : k, off); nav(); Qh('quoteBar');
 }
 function offline() {
   if (!P.length || Date.now() - okAt < KEEP_MS) return false;
@@ -297,5 +305,6 @@ setInterval(function () { if (ready) { offline(); showAge(); } }, 30 * 1000);
   useRole(await RevAuth.currentRole(sb));
 })();
 </script>
+<script src="quote.js?v=20261223a"></script>
 </body>
 </html>

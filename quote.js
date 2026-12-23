@@ -1,0 +1,265 @@
+'use strict';
+// ใบเสนอราคาแบบทีละขั้น (เจ้าของเท่านั้น): กดบนมือถือ 1 อย่าง → คอมร้านทำใน ACC ทันที → ผล + ภาพจอ ACC กลับมา → บันทึก → PDF
+// ใช้ตัวแปร P, C, cust, sb, open, shut, esc, L, gate, useRole ของหน้าเช็กราคา · ทุกคำสั่งผ่าน quote_live_* ที่ฐานเช็ก is_owner() เอง
+// ไม่เก็บอะไรลงเครื่อง: ใบที่เปิดค้างอยู่ที่ฐาน เปิดหน้าใหม่ก็กลับมาทำต่อได้
+var Q = QuoteLogic, live = null, pcs = null, jobs = [], out = [], sending = false, startKey = null, starting = false, want = null, shotUrl = null, shotNo = 0, files = {},
+  page = '', seen = '', poll = null, idleT = null, QGEN = 0, lastBad = 0, flushT = null, opening = false, pend = null, urls = [];
+function newKey() { return crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2); }
+function unitsOf(p) { return [{ unit: p.unit, pack: 1, p: p.p }].concat(p.packs); }
+function prod(code) { return P.find(function (p) { return p.code === code; }) || null; }
+function autoPrice(l) { var p = prod(l.code), u = p && unitsOf(p).find(function (x) { return x.unit === l.unit && x.pack === +l.pack; }), r = u ? L.resolve(u.p, cust ? cust.lev : 1) : null; return r && r.price ? r.price : null; }
+function active(q) { return !!q && ['wait', 'opening', 'open', 'saving', 'saved', 'check'].indexOf(q.state) >= 0; }
+function editable() { return active(live) && ['wait', 'opening', 'open'].indexOf(live.state) >= 0 && !live.steps.concat(out).some(function (s) { return (s.kind === 'save' || s.kind === 'drop') && s.state !== 'bad' && s.state !== 'ok'; }); }
+function pcReady() { return !!pcs && pcs.age != null && pcs.age < 60 && (pcs.status === 'พร้อม' || pcs.status === 'กำลังทำใบเสนอราคา'); }
+function pcWhy() { return !pcs || pcs.age == null || pcs.age >= 60 ? 'คอมที่ร้านยังไม่เปิด หรือเน็ตที่ร้านหลุด' : pcs.status; }
+function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { $('toast').hidden = true; }, 2600); }
+// แถวที่เห็นบนมือถือ = แถวที่อยู่ใน ACC จริง + ขั้นที่สั่งไปแล้วแต่ยังทำไม่เสร็จ (ขึ้นว่ากำลังกรอก)
+function rowsNow() {
+  var r = (live ? live.lines : []).map(function (l) { return Object.assign({}, l); });
+  // ขั้นที่ฐานรับไปแล้ว (มีเลขขั้นใน live.steps) ไม่นับซ้ำจากคิวในเครื่อง
+  var st = live ? live.steps : [];
+  st.filter(function (s) { return s.state === 'wait' || s.state === 'run'; }).concat(out.filter(function (o) { return !o.no || !st.some(function (s) { return s.no === o.no; }); })).forEach(function (s) {
+    var d = s.data;
+    if (s.kind === 'add') r.push({ code: d.code, unit: d.unit, pack: d.pack, qty: d.qty, price: d.price, busy: true });
+    else if (s.kind === 'set' && r[d.row - 1]) Object.assign(r[d.row - 1], { qty: d.qty, price: d.price, busy: true });
+    else if (s.kind === 'del') r.splice(d.row - 1, 1);
+  });
+  return r;
+}
+function waiting() { return !!live && (out.length > 0 || live.steps.some(function (s) { return s.state === 'wait' || s.state === 'run'; }) || live.state === 'wait' || live.state === 'opening'); }
+function bar() {
+  var b = $('bopen'), v = rowsNow(); b.classList.toggle('empty', !active(live) && !starting);
+  b.innerHTML = starting ? '<span>กำลังเปิดใบใน ACC</span>' : active(live) ? '<span>ใบเสนอราคา ' + v.length + ' รายการ' + (live.state === 'check' ? '<small>ต้องดูจอ ACC ก่อน</small>' : waiting() ? '<small>ACC กำลังกรอก</small>' : '<small>ตรงกับจอ ACC</small>') + '</span><span>' + L.money(Q.total(v)) + '</span>' : '<span>เริ่มใบเสนอราคาใน ACC</span>';
+  var lock = active(live); $('custx').hidden = lock || !cust;
+}
+
+/* ---------- คุยกับฐาน ---------- */
+async function call(fn, args) {
+  var g = QGEN, r = await Promise.race([sb.rpc(fn, args || {}), new Promise(function (_, no) { setTimeout(function () { no(new Error('timeout')); }, 45000); })]);
+  if (g !== QGEN) throw Object.assign(new Error('stale'), { auth: true });
+  if (r.error) {
+    if (r.error.code === '42501' || /^PGRST30/.test(r.error.code || '') || r.status === 401 || r.status === 403) {
+      gate('สิทธิ์หมดอายุ ใส่ PIN ใหม่'); var g2 = QGEN, role = await RevAuth.currentRole(sb); if (g2 === QGEN && role && role !== 'owner') useRole(role);
+      throw Object.assign(new Error('auth'), { auth: true });
+    }
+    throw Object.assign(new Error(r.error.message || 'db'), { db: r.error });
+  }
+  return r.data;
+}
+function why(e, dflt) { var m = e && e.db && e.db.message; return m && /[\u0E00-\u0E7F]/.test(m) && m.length < 160 ? m : dflt; }
+function take(q) {
+  if (!q) return; var old = live && live.id === q.id ? live : null;
+  if (!old) { shotNo = 0; if (shotUrl) URL.revokeObjectURL(shotUrl); shotUrl = null; lastBad = q.steps.length; }
+  // คำตอบที่ช้ากว่าไม่ทับของใหม่
+  if (old && q.rev < old.rev) return;
+  live = q;
+  q.steps.forEach(function (s) { if (s.state === 'bad' && s.no > lastBad) { lastBad = s.no; if (s.why && s.why.indexOf('ไม่ได้ทำ เพราะ') < 0) toast('ACC ไม่รับ: ' + s.why); } });
+  var k = jobs.findIndex(function (x) { return x.id === q.id; }); if (k < 0) jobs.unshift(q); else jobs[k] = q;
+  if (old && active(old) && !active(q)) ended(q);
+}
+function ended(q) { out = []; if (page === 'live' || page === 'save') { showJob(q.id); } else if (q.state === 'done') toast('ออกใบ ' + q.doc_no + ' แล้ว'); else if (q.state === 'fail') toast('ใบเสนอราคาหยุด: ' + (q.why || '')); }
+async function start() {
+  if (starting || active(live)) return; var g = QGEN; starting = true; startKey = startKey || newKey(); bar();
+  try { take(await call('quote_live_start', { p_key: startKey, p_cust: { id: cust.id, code: cust.code, name: cust.name } })); startKey = null; flush(); }
+  catch (e) { if (g === QGEN && !e.auth) { if (e.db) startKey = null; out = []; toast(e.db ? why(e, 'เปิดใบไม่สำเร็จ') : 'ต่อเน็ตไม่ได้ กดเริ่มใหม่อีกครั้ง'); } }
+  finally { if (g === QGEN) { starting = false; bar(); refresh(); tick(); } }
+}
+function step(kind, data) { out.push({ kind: kind, data: data }); bar(); refresh(true); flush(); }
+// ส่งทีละขั้นตามลำดับ · เน็ตหลุด = ส่งเลขขั้นเดิมซ้ำ ฐานไม่ทำซ้ำ
+async function flush() {
+  if (sending || !active(live) || !out.length) return; var g = QGEN; clearTimeout(flushT); sending = true;
+  try {
+    while (out.length && active(live)) {
+      var s = out[0]; if (!s.no) s.no = live.steps.reduce(function (a, x) { return Math.max(a, x.no); }, 0) + 1;
+      var q = await call('quote_live_step', { p_id: live.id, p_no: s.no, p_kind: s.kind, p_data: s.data });
+      if (out[0] === s) out.shift(); take(q);
+    }
+  } catch (e) {
+    if (g === QGEN && !e.auth) { if (e.db) { out = []; toast(why(e, 'สั่งไม่สำเร็จ')); if (page === 'save') review(); } else { toast('ต่อเน็ตไม่ได้ กำลังลองส่งใหม่'); flushT = setTimeout(flush, 3000); } }
+  } finally { if (g === QGEN) { sending = false; bar(); refresh(); tick(); } }
+}
+function tick() { clearTimeout(poll); if (active(live) && !document.hidden) poll = setTimeout(pull, waiting() || live.state !== 'open' ? 1000 : 2500); }
+async function pull() {
+  if (!active(live)) return;
+  try {
+    var id = live.id, d = await call('quote_live_get', { p_id: id, p_shot: shotNo }); if (!d || !live || live.id !== id) return;
+    pcs = d.pc; if (d.shot && d.q.shot_no > shotNo) { setShot(d.shot); shotNo = d.q.shot_no; }
+    take(d.q);
+  } catch (e) { if (e.auth) return; }
+  bar(); refresh(); tick();
+}
+function setShot(b64) { var u = bytes(b64); if (u[0] !== 0xFF || u[1] !== 0xD8) return; if (shotUrl) URL.revokeObjectURL(shotUrl); shotUrl = URL.createObjectURL(new Blob([u], { type: 'image/jpeg' })); ['qshot', 'qbig'].forEach(function (i) { if ($(i)) { $(i).src = shotUrl; $(i).hidden = false; } }); }
+function bytes(s) { var b = atob(String(s).replace(/\s/g, '')), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+var LSEQ = 0;
+async function list() {
+  var n = ++LSEQ, was = live;
+  try {
+    var d = await call('quote_live_list'); if (n !== LSEQ || (live && was && live.id !== was.id) || (live && !was)) return true;      // คำตอบเก่ากว่าใบที่เปิดอยู่ ไม่ใช้
+    pcs = d.pc; jobs = d.list.map(function (x) { return live && x.id === live.id && x.rev < live.rev ? live : x; });
+    var a = jobs.find(active);
+    if (a && (!live || live.id !== a.id || !active(live))) { live = null; take(a); var c = byId(a.cust.id); if (c) setCust(c); }
+  } catch (e) { return false; }
+  bar(); tick(); return true;
+}
+
+/* ---------- ใส่สินค้า ---------- */
+function addHtml(i) {
+  var p = P[i];
+  return '<div>' + unitsOf(p).map(function (u, k) {
+    var r = L.resolve(u.p, cust ? cust.lev : 1);
+    return '<div class="uadd" data-u="' + k + '"><div>' + (k ? packText(p, u) : esc(u.unit)) + '<br><b>' + (r.price ? L.money(r.price) : 'ไม่มีราคา') + '</b> <span class="sub">' + (r.price ? (r.state === 'fallback' ? 'ใช้ราคา 1 แทน' : 'ราคา ' + r.from) : '') + '</span>' + (r.price ? '' : '<input class="up" inputmode="decimal" placeholder="ใส่ราคา" aria-label="ราคา">') + '</div><input class="uq" inputmode="decimal" value="1" aria-label="จำนวน ' + esc(u.unit) + '"><button class="go" data-add="' + i + ',' + k + '">ใส่ใบ</button></div>';
+  }).join('') + '</div>';
+}
+function add(i, k, box) {
+  var p = P[i], u = unitsOf(p)[k], r = L.resolve(u.p, cust ? cust.lev : 1), up = box.querySelector('.up'), qty = Q.num(box.querySelector('.uq').value), price = r.price || (up ? Q.num(up.value) : NaN);
+  if (!Q.qtyOk(qty)) { toast('ใส่จำนวนให้ถูก'); return; } if (!Q.priceOk(price)) { toast('ใส่ราคาก่อน'); return; }
+  if (active(live) && !editable()) { toast('ใบนี้กำลังบันทึกหรือทิ้งอยู่'); return; }
+  if (rowsNow().length >= Q.MAX) { toast('ใส่ได้ไม่เกิน ' + Q.MAX + ' รายการ'); return; }
+  var d = { code: p.code, unit: u.unit, pack: u.pack, qty: qty, price: price };
+  shut();
+  if (active(live) || starting) { step('add', d); toast('กำลังใส่ใน ACC: ' + p.code + ' ' + L.qty(qty) + ' ' + u.unit); return; }
+  if (opening) { toast('กำลังเปิดใบ รอสักครู่แล้วใส่ใหม่'); return; }
+  want = { code: d.code, k: k, qty: qty, price: r.price ? null : price }; begin();
+}
+// เริ่มใบ: ต้องเลือกลูกค้าก่อน (ราคาขึ้นกับลูกค้า และ ACC ให้ใส่ลูกค้าก่อนสินค้า)
+async function begin() { if (opening) return; opening = true; var g = QGEN; try { await begin1(); } finally { if (g === QGEN) opening = false; } }
+async function begin1() {
+  var g = QGEN;
+  if (!cust) { toast('เลือกลูกค้าก่อน'); pick.back = true; pick(); return; }
+  var ok = await list(); if (g !== QGEN) return; if (!ok) { toast('ต่อเน็ตไม่ได้'); return; }
+  if (active(live)) { toast('มีใบที่เปิดค้างอยู่'); want = null; review(); return; }
+  if (!pcReady()) { want = null; page = 'pc'; open('ยังเริ่มใบไม่ได้', '<p class="nm">' + esc(pcWhy()) + '</p><p class="sub">ใบเสนอราคาทำผ่าน ACC ที่คอมร้าน ต้องเปิดเครื่องแม่ เปิด ACC และไม่มีคนใช้เครื่องนั้นอยู่</p><button class="go big" id="qretry">ลองใหม่</button>'); return; }
+  out = []; if (want) { var p = prod(want.code), u = p && unitsOf(p)[want.k], r = u && L.resolve(u.p, cust.lev), pr = want.price || (r && r.price); if (pr) out.push({ kind: 'add', data: { code: p.code, unit: u.unit, pack: u.pack, qty: want.qty, price: pr } }); want = null; }
+  start(); review();
+}
+
+/* ---------- หน้าใบที่กำลังทำ ---------- */
+var ST = { wait: 'รอคอมที่ร้านเปิดใบ', opening: 'คอมที่ร้านกำลังเปิดใบ', check: 'ต้องดูจอ ACC ก่อน', open: 'เปิดอยู่ใน ACC', saving: 'กำลังบันทึกใน ACC', saved: 'บันทึกแล้ว กำลังทำไฟล์ PDF', done: 'ออกใบแล้ว', fail: 'ไม่สำเร็จ', cancel: 'ทิ้งแล้ว' };
+function lineHtml(l, n, ed) {
+  var p = prod(l.code), a = autoPrice(l), dis = ed ? '' : ' disabled';
+  return '<div class="ln' + (l.busy ? ' busy' : '') + '" data-n="' + n + '"><div class="h"><div><b>' + (n + 1) + '. ' + esc(l.code) + '</b><p class="nm">' + (p ? esc(p.name) : '') + '</p></div>' + (l.busy ? '<span class="chip">กำลังกรอก</span>' : ed ? '<button class="x" data-del="' + n + '" aria-label="ลบ ' + esc(l.code) + '">ลบ</button>' : '') + '</div>' +
+    '<div class="f"><div><label>จำนวน (' + esc(l.unit) + ')</label><div class="st"><button data-step="-1" aria-label="ลดจำนวน"' + dis + '>−</button><input data-f="qty" inputmode="decimal" aria-label="จำนวน" value="' + esc(+l.qty) + '"' + dis + '><button data-step="1" aria-label="เพิ่มจำนวน"' + dis + '>+</button></div></div>' +
+    '<div><label>ราคา/' + esc(l.unit) + '</label><input data-f="price" inputmode="decimal" aria-label="ราคา" value="' + esc(+l.price) + '"' + dis + '></div><div class="amt">' + L.money(Q.amount(+l.qty, +l.price)) + '</div></div>' + (a && a !== +l.price ? '<p class="sub warn">แก้ราคาเอง · ราคาตั้ง ' + L.money(a) + '</p>' : '') + '</div>';
+}
+function review() {
+  $('toast').hidden = true; if (want) { begin(); return; }
+  if (!active(live) && !starting) { begin(); return; }
+  page = 'live'; seen = ''; open('ใบเสนอราคา', '<div id="qtop"></div><button class="shot" id="qzoom" aria-label="ขยายภาพจอ ACC"><img id="qshot" alt="ภาพจอ ACC ที่ร้าน" hidden><span id="qshotmsg">รอภาพจอ ACC</span></button><div id="qlines"></div><div id="qend"></div>', true); page = 'live';
+  if (shotUrl) { $('qshot').src = shotUrl; $('qshot').hidden = false; } refresh(true);
+}
+// วาดใหม่เฉพาะตอนข้อมูลเปลี่ยน และไม่ทับช่องที่กำลังพิมพ์
+function refresh(force) {
+  if ($('cover').hidden) page = ''; if (page !== 'live' || !$('qlines')) return;
+  var v = rowsNow(), ed = editable(), w = waiting(), st = live ? live.state : 'wait', bad = live && live.steps.length ? live.steps[live.steps.length - 1] : null, chk = st === 'check', lost = live && !chk && live.beat_age > 120, tot = Q.total(v);
+  $('qtop').innerHTML = '<p class="nm"><b>' + esc(live ? live.cust.name : cust.name) + '</b></p><p class="state ' + (lost || chk ? 'lost' : w || st !== 'open' ? 'work' : 'ok') + '">' + (lost ? 'คอมที่ร้านเงียบไปเกิน 2 นาที' : st === 'open' ? (w ? 'ACC กำลังกรอกตาม' : 'ตรงกับจอ ACC แล้ว') : ST[st]) + '</p>' + (chk ? '<p class="err">' + esc(live.why || '') + '</p>' : '') + (bad && bad.state === 'bad' && !w && !chk ? '<p class="err">ขั้นล่าสุดไม่ผ่าน: ' + esc((live.steps.filter(function (s) { return s.state === 'bad' && (s.why || '').indexOf('ไม่ได้ทำ เพราะ') < 0; }).pop() || bad).why) + '</p>' : '');
+  $('qshotmsg').textContent = shotUrl ? 'แตะภาพเพื่อขยาย' : 'รอภาพจอ ACC';
+  var a = document.activeElement, typing = pend || a && a.closest && a.closest('#qlines,#qend') && a.tagName === 'INPUT', sig = JSON.stringify([v, ed, w, st, lost, live && live.note]);
+  if (typing || (!force && sig === seen)) return; seen = sig;
+  $('qlines').innerHTML = v.length ? v.map(function (l, n) { return lineHtml(l, n, ed); }).join('') : '<p class="msg">ยังไม่มีสินค้า<br>ปิดหน้านี้ ค้นหาสินค้า แล้วกด "ใส่ใบ"</p>';
+  if (chk) { $('qend').innerHTML = '<div class="sum"><span>รวม</span><span>' + L.money(tot) + '</span></div><p class="sub">ดูจอ ACC ที่ร้านก่อน ถ้ามีใบนี้กรอกค้างอยู่ให้ทิ้งบนจอ แล้วเลือกข้อที่ตรง</p><button class="wide" id="qhas">ใบนี้อยู่ใน ACC แล้ว ใส่เลขใบ</button><button class="wide" id="qnone">ดูแล้ว ไม่มีใบนี้ และไม่ค้างบนจอ</button>'; return; }
+  $('qend').innerHTML = '<div class="sum"><span>รวม</span><span>' + L.money(tot) + '</span></div><p class="sub"><label for="qnote">หมายเหตุในใบ ลูกค้าเห็น (ไม่ใส่ก็ได้)</label></p><input class="note" id="qnote" maxlength="100" value="' + esc(live ? live.note : '') + '"' + (ed ? '' : ' disabled') + '>' +
+    '<button class="go big" id="qsave"' + (ed && !w && st === 'open' && v.length ? '' : ' disabled') + '>บันทึกใบใน ACC</button><button class="wide" id="qmore">ใส่สินค้าเพิ่ม</button>' + (st === 'wait' || st === 'opening' || st === 'open' || lost ? '<button class="wide quiet" id="qdrop">' + (lost ? 'หยุดรอคอมที่ร้าน' : 'ทิ้งใบนี้') + '</button>' : '');
+}
+// จำนวนที่กด +/− ค้างไว้: ส่งก่อนทำอย่างอื่นเสมอ (ผูกกับแถวและรหัสตอนกด)
+function commit() { clearTimeout(stepT); if (!pend) return; var x = pend; pend = null; setLine(x.n, x.qty, x.price, x.code); }
+function setLine(n, qty, price, code) {
+  var l = rowsNow()[n]; if (!l || (code && l.code !== code) || !editable()) return; if (!Q.qtyOk(qty) || !Q.priceOk(price)) { toast('จำนวนหรือราคาไม่ถูก'); refresh(true); return; }
+  if (qty === +l.qty && price === +l.price) return; step('set', { row: n + 1, code: l.code, qty: qty, price: price });
+}
+function confirmSave() {
+  var v = live.lines; page = 'save';
+  open('บันทึกใบใน ACC', '<p class="nm"><b>' + esc(live.cust.name) + '</b></p><table><tr><th>รายการ</th><th>จำนวน</th><th>ราคา</th><th>รวม</th></tr>' + v.map(function (l) { var p = prod(l.code); return '<tr><td>' + esc(p ? p.name : l.code) + '</td><td>' + L.qty(+l.qty) + ' ' + esc(l.unit) + '</td><td>' + L.money(+l.price) + '</td><td>' + L.money(Q.amount(+l.qty, +l.price)) + '</td></tr>'; }).join('') + '</table><div class="sum"><span>รวม</span><span>' + L.money(+live.total) + '</span></div>' + (live.note ? '<p class="sub">หมายเหตุ: ' + esc(live.note) + '</p>' : '') +
+    '<p class="sub">บันทึกแล้วจะได้เลขใบจริงใน ACC</p><button class="go big" id="qyes" data-rev="' + (+live.rev) + '">ยืนยันบันทึก</button><button class="wide" id="qback">กลับไปแก้</button>', true); page = 'save';
+}
+async function drop() {
+  var lost = live.state === 'wait' || live.beat_age > 120;
+  if (!confirm(lost && live.state !== 'wait' ? 'หยุดใบนี้? คอมที่ร้านเงียบไป ต้องไปดูจอ ACC ก่อนถึงจะเปิดใบใหม่ได้' : 'ทิ้งใบนี้? รายการทั้งหมดจะไม่ถูกบันทึกใน ACC')) return;
+  if (!lost) { step('drop', {}); return; }
+  try { out = []; take(await call('quote_live_close', { p_id: live.id })); if (active(live)) toast('คอมกลับมาทำงานแล้ว ลองใหม่'); } catch (e) { if (!e.auth) toast(why(e, 'ต่อเน็ตไม่ได้ ยังไม่ได้ทิ้ง')); }
+  bar(); refresh(); tick();
+}
+// ไม่รู้สภาพจอ ACC: เจ้าของต้องบอกเองว่าดูแล้วเจออะไร ถึงจะเปิดใบใหม่ได้
+async function seenAcc(has) {
+  var doc = null; if (has) { doc = prompt('เลขใบใน ACC เช่น QT6912-0500'); if (doc === null) return; doc = doc.trim().toUpperCase(); if (!/^QT\d{4}-\d{4}$/.test(doc)) { toast('เลขใบไม่ถูก'); return; } }
+  else if (!confirm('ยืนยันว่าดูจอ ACC แล้ว ไม่มีใบนี้บันทึกไว้และไม่ค้างบนจอ? ถ้ามีอยู่แล้วทำใบใหม่ จะได้ใบซ้ำ')) return;
+  try { out = []; take(await call('quote_live_close', { p_id: live.id, p_seen: !has, p_doc: doc })); } catch (e) { if (!e.auth) toast(why(e, 'ต่อเน็ตไม่ได้ ลองใหม่')); }
+  bar(); refresh(); tick();
+}
+
+/* ---------- ใบที่จบแล้ว ---------- */
+function jobOf(id) { return jobs.find(function (x) { return x.id === id; }); }
+function showJob(id) {
+  var j = jobOf(id); if (!j) return; if (active(j)) { review(); return; }
+  var h = '<p class="nm"><b>' + esc(j.cust.name) + '</b></p><p class="sub">' + j.lines.length + ' รายการ · รวม ' + L.money(+j.total) + '</p>';
+  if (j.state === 'done') h += j.pages ? '<button class="go big" data-share="' + esc(id) + '">แชร์ไฟล์ PDF</button><button class="wide" data-view="' + esc(id) + '">เปิดดู</button>' + (j.pages > 1 ? '<p class="sub">' + j.pages + ' หน้า</p>' : '') : '<p class="err">' + esc(j.why || 'ไฟล์หมดอายุแล้ว (เก็บ 30 วัน) เปิดใบนี้ใน ACC แทน') + '</p>';
+  else h += '<p class="err">' + esc(j.why || 'ใบนี้ไม่ได้บันทึกใน ACC') + '</p>' + (j.lines.length ? '<button class="go big" data-again="' + esc(id) + '">ทำใบใหม่ด้วยรายการนี้</button>' : '');
+  page = 'job'; open(j.state === 'done' ? j.doc_no : ST[j.state], h, true); page = 'job';
+  if (j.state === 'done' && j.pages) loadFile(j);          // โหลดไว้ก่อน เพราะ iPhone ให้แชร์ได้เฉพาะทันทีที่กดปุ่ม
+}
+async function loadFile(j) {
+  if (files[j.id]) return; files[j.id] = 'load';
+  try {
+    var f = await call('quote_live_file', { p_id: j.id }), u = f && typeof f.b64 === 'string' && f.b64.length < 7000000 ? bytes(f.b64) : null;
+    if (!u || String.fromCharCode.apply(null, u.subarray(0, 5)) !== '%PDF-') { delete files[j.id]; toast('โหลดไฟล์ไม่สำเร็จ'); return; }
+    files[j.id] = new File([u], (f.doc_no || 'ใบเสนอราคา') + '.pdf', { type: 'application/pdf' });
+  } catch (e) { delete files[j.id]; if (!e.auth) toast('โหลดไฟล์ไม่สำเร็จ'); }
+}
+function fileOf(id) { var f = files[id]; if (f && f !== 'load') return f; toast('ไฟล์กำลังโหลด กดอีกครั้ง'); if (!f) loadFile(jobOf(id)); return null; }
+async function share(id) {
+  var f = fileOf(id); if (!f) return;
+  try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  viewFile(id, true);
+}
+function viewFile(id, dl) {
+  var f = fileOf(id); if (!f) return;
+  var a = document.createElement('a'); a.href = URL.createObjectURL(f); urls.push(a.href); if (dl) a.download = f.name; else a.target = '_blank'; a.rel = 'noopener'; a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+}
+function jobList() {
+  page = 'list'; open('ใบที่ออก', (pcs ? '<p class="state ' + (pcReady() ? 'ok' : 'lost') + '">คอมที่ร้าน: ' + esc(pcReady() ? 'พร้อม' : pcWhy()) + '</p>' : '') + (jobs.length ? jobs.map(function (j) { return '<button class="ci" data-job="' + esc(j.id) + '"><span>' + esc(j.cust.name) + '<br><span class="sub">' + (j.doc_no ? esc(j.doc_no) + ' · ' : '') + j.lines.length + ' รายการ</span></span><span style="text-align:right">' + L.money(+j.total) + '<br>' + ST[j.state] + '</span></button>'; }).join('') : '<p class="msg">ยังไม่มีใบที่ออกจากมือถือ (เก็บ 30 วัน)</p>'), true); page = 'list';
+}
+async function again(id) { if (opening) return; opening = true; var g = QGEN; try { await again1(id); } finally { if (g === QGEN) opening = false; } }
+async function again1(id) {
+  var j = jobOf(id), c = byId(j.cust.id); if (!c) { toast('ลูกค้ารายนี้ไม่มีใน ACC แล้ว'); return; }
+  var g = QGEN, ok = await list(); if (g !== QGEN) return; if (!ok) { toast('ต่อเน็ตไม่ได้'); return; } if (active(live)) { toast('มีใบที่เปิดค้างอยู่'); review(); return; } if (!pcReady()) { toast(pcWhy()); return; }
+  setCust(c); out = j.lines.map(function (l) { return { kind: 'add', data: { code: l.code, unit: l.unit, pack: +l.pack, qty: +l.qty, price: +l.price } }; }); if (j.note) out.push({ kind: 'note', data: { text: j.note } });
+  start(); review();
+}
+
+/* ---------- ปุ่ม ---------- */
+var stepT = null;
+$('sb').addEventListener('click', function (e) {
+  var t = e.target.closest('button'); if (!t || t.disabled) return; var d = t.dataset, bx = t.closest('.ln');
+  if (pend && !(d.step && +bx.dataset.n === pend.n)) { commit(); if (t.id === 'qsave') return; }     // ส่งค่าที่ค้างก่อน · บันทึกต้องรอ ACC กรอกเสร็จแล้วกดใหม่
+  if (d.add) { var a = d.add.split(','); add(+a[0], +a[1], t.closest('.uadd')); }
+  else if (d.del) { var l = rowsNow()[+d.del]; if (l && confirm('ลบ ' + l.code + ' ออกจากใบ?')) step('del', { row: +d.del + 1, code: l.code }); }
+  else if (d.step) { // กดหลายทีติดกัน = ส่งครั้งเดียวหลังหยุดกด
+    var box = t.closest('.ln'), i = box.querySelector('[data-f=qty]'), v = Q.num(i.value); i.value = Math.max(1, Math.round(((Q.qtyOk(v) ? v : 0) + (+d.step)) * 100) / 100);
+    var ln = rowsNow()[+box.dataset.n]; if (!ln) return; pend = { n: +box.dataset.n, code: ln.code, qty: Q.num(i.value), price: Q.num(box.querySelector('[data-f=price]').value) }; clearTimeout(stepT); stepT = setTimeout(commit, 900); }
+  else if (d.job) showJob(d.job); else if (d.share) share(d.share); else if (d.view) viewFile(d.view, false); else if (d.again) again(d.again);
+  else if (t.id === 'qretry') begin(); else if (t.id === 'qmore') { shut(); page = ''; $('q').focus(); }
+  else if (t.id === 'qhas') seenAcc(true); else if (t.id === 'qnone') seenAcc(false);
+  else if (t.id === 'qsave') { if (waiting() || live.state !== 'open') refresh(true); else confirmSave(); } else if (t.id === 'qback') review(); else if (t.id === 'qdrop') drop();
+  else if (t.id === 'qyes') { t.disabled = true; var rv = +t.dataset.rev, tot = +live.total; if (waiting() || live.rev !== rv) { toast('ใบเปลี่ยนไป ตรวจใหม่ก่อนบันทึก'); review(); return; } review(); step('save', { rev: rv, total: tot }); }
+  else if (t.id === 'qzoom' && shotUrl) { $('big').hidden = false; $('qbig').src = shotUrl; }
+});
+$('sb').addEventListener('change', function (e) {
+  var f = e.target.dataset.f; if (e.target.id === 'qnote') { if (editable() && e.target.value.trim() !== live.note) step('note', { text: e.target.value.trim() }); return; }
+  if (!f) return; var box = e.target.closest('.ln'); if (pend && pend.n !== +box.dataset.n) commit(); clearTimeout(stepT); pend = null; e.target.blur();
+  setLine(+box.dataset.n, Q.num(box.querySelector('[data-f=qty]').value), Q.num(box.querySelector('[data-f=price]').value));
+});
+$('sb').addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && (e.target.dataset.f || e.target.id === 'qnote')) e.target.blur(); });
+$('sb').addEventListener('focusout', function () { setTimeout(refresh, 50); });
+(function () { var b = document.createElement('div'); b.id = 'big'; b.hidden = true; b.innerHTML = '<button aria-label="ปิดภาพ">✕</button><div><img id="qbig" alt="ภาพจอ ACC ที่ร้าน"></div>'; document.body.appendChild(b); b.querySelector('button').onclick = function () { b.hidden = true; }; })();
+$('bopen').onclick = function () { if (P.length) review(); };
+$('bhist').onclick = async function () { if (!P.length) return; jobList(); if (await list() && page === 'list' && !$('cover').hidden) jobList(); };
+$('cust').onclick = function () { if (active(live)) { toast('เปลี่ยนลูกค้าต้องทิ้งใบที่เปิดอยู่ก่อน'); return; } pick.back = false; want = null; pick(); };
+document.addEventListener('visibilitychange', function () { if (!document.hidden && active(live)) pull(); });
+
+/* ---------- เรียกจากหน้าเช็กราคา (ผ่าน Qh) ---------- */
+function quoteReady() { list(); }
+function quoteBar() { bar(); }
+function quoteSave() { bar(); }
+// สิทธิ์หลุด/ออกจากระบบ: ล้างใบ ชื่อลูกค้า ภาพจอ และไฟล์ออกจากหน้า (ใบที่เปิดค้างยังอยู่ที่ฐาน ล็อกอินใหม่ทำต่อได้)
+function quoteForget() { QGEN++; clearTimeout(poll); clearTimeout(stepT); clearTimeout(flushT); pend = null; opening = false; urls.forEach(function (u) { URL.revokeObjectURL(u); }); urls = []; $('sb').innerHTML = ''; $('cover').hidden = true; live = null; jobs = []; out = []; files = {}; want = null; startKey = null; starting = sending = false; pcs = null; page = ''; shotNo = 0; if (shotUrl) URL.revokeObjectURL(shotUrl); shotUrl = null; $('big').hidden = true; $('qbig').removeAttribute('src'); $('toast').hidden = true; bar(); }
+function quoteGate() { quoteForget(); }
+bar();

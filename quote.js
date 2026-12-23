@@ -258,7 +258,7 @@ function noOf(j) { return j && j.no ? 'ใบมือถือ ' + String(j.no)
 var SOLD = {}, SSEQ = 0, SAT = 0;
 async function loadSold() {
   var n = ++SSEQ; try { var d = await call('quote_live_sold'); if (n !== SSEQ) return; SOLD = d || {}; SAT = Date.now(); } catch (e) { return; }   // ฐานยังไม่มีส่วนนี้ = ไม่มีป้าย
-  drawJobs(); var b = $('sb').querySelector('#soldbox'), j = b && jobOf(b.dataset.id); if (j) b.innerHTML = soldHtml(j);
+  drawJobs(); var b = $('sb').querySelector('#soldbox'), j = b && jobOf(b.dataset.id); if (j) { b.innerHTML = soldHtml(j); $('sb').querySelector('#editbox').innerHTML = editHtml(j); }
 }
 function soldOf(j) { return j && j.state === 'done' && j.doc_no ? SOLD[j.doc_no] || null : null; }
 function sales(s) { return s ? s.bills.filter(function (b) { return !b.cancel; }) : []; }
@@ -272,6 +272,11 @@ function soldHtml(j) {
   var age = s.age + (Date.now() - SAT) / 1000;          // เปิดหน้าค้างไว้หรือโหลดใหม่ไม่ได้ อายุข้อมูลเดินต่อ
   if (age > 600) h += '<p class="warnline">ข้อมูลเมื่อ ' + (age < 5400 ? Math.round(age / 60) + ' นาที' : Math.round(age / 3600) + ' ชั่วโมง') + 'ก่อน คอมที่ร้านยังไม่ได้เช็กใหม่</p>';
   return h;
+}
+// เปิดขายแล้ว = แก้ใบเสนอราคาไม่ได้ (คอมร้านเช็กไฟล์ ACC ซ้ำอีกชั้นก่อนเปิดใบและก่อนบันทึก)
+function editHtml(j) {
+  if (j.state !== 'done') return ''; if (sales(soldOf(j)).length) return '<p class="sub">ใบนี้เปิดขายแล้ว แก้ไขใบเสนอราคาไม่ได้</p>';
+  return j.lines.length > 1 ? '<button class="wide" data-edit="' + esc(j.id) + '">แก้ไขใบนี้</button>' : '<p class="sub">ใบที่มีรายการเดียว แก้จากมือถือไม่ได้ แก้ใน ACC แทน</p>';
 }
 function showBill(id, no) {
   var j = jobOf(id), s = soldOf(j), b = s && s.bills.find(function (x) { return x.no === no; }); if (!b) { toast('ข้อมูลเปลี่ยนไป เปิดใหม่อีกครั้ง'); return; }
@@ -292,7 +297,7 @@ function showJob(id) {
   if (j.state === 'done') h += '<div id="soldbox" data-id="' + esc(id) + '">' + soldHtml(j) + '</div>';
   if (j.state === 'done') h += j.pages ? '<button class="go big" data-share="' + esc(id) + '">แชร์ไฟล์ PDF</button><button class="wide" id="qpics" data-pics="' + esc(id) + '" disabled>กำลังเตรียมรูป…</button><button class="wide" data-view="' + esc(id) + '">เปิดดู</button>' + (j.pages > 1 ? '<p class="sub">' + j.pages + ' หน้า</p>' : '') : '<p class="err">' + esc(j.why || 'ไฟล์หมดอายุแล้ว (เก็บ 30 วัน) เปิดใบนี้ใน ACC แทน') + '</p>';
   else h += '<p class="err">' + esc(j.why || 'ใบนี้ไม่ได้บันทึกใน ACC') + '</p>' + (j.lines.length ? '<button class="go big" data-again="' + esc(id) + '">ทำใบใหม่ด้วยรายการนี้</button>' : '') + (j.no && !j.doc_no ? '<button class="wide quiet" data-hide="' + esc(id) + '">ลบออกจากรายการ</button>' : '');
-  if (j.state === 'done' && j.lines.length > 1) h += '<button class="wide" data-edit="' + esc(id) + '">แก้ไขใบนี้</button>'; else if (j.state === 'done') h += '<p class="sub">ใบที่มีรายการเดียว แก้จากมือถือไม่ได้ แก้ใน ACC แทน</p>';
+  h += '<div id="editbox">' + editHtml(j) + '</div>';
   page = 'job'; open(j.state === 'done' ? j.doc_no : ST[j.state], h, true); page = 'job';
   if (j.state === 'done' && j.pages) loadFile(j);          // โหลดไว้ก่อน เพราะ iPhone ให้แชร์ได้เฉพาะทันทีที่กดปุ่ม
 }
@@ -374,6 +379,7 @@ async function edit(id) {
   if (opening || starting) return; opening = true; var g = QGEN, j = jobOf(id);
   try {
     var ok = await list(); if (g !== QGEN) return; if (!ok) { toast('ต่อเน็ตไม่ได้'); return; } if (active(live)) { toast('มีใบที่เปิดค้างอยู่'); review(); return; } if (!pcReady()) { toast(pcWhy()); return; }
+    await loadSold(); if (g !== QGEN) return; if (sales(soldOf(j)).length) { toast('ใบนี้เปิดขายแล้ว แก้ไขไม่ได้'); return; }
     var c = byId(j.cust.id); if (!c) { toast('ลูกค้ารายนี้ไม่มีใน ACC แล้ว'); return; }
     if (!editKey || editKey.id !== id) editKey = { id: id, key: newKey() }; out = [];
     var q = await call('quote_live_edit', { p_key: editKey.key, p_id: id }); editKey = null; setCust(c); take(q); bar(); review(); tick();

@@ -204,12 +204,18 @@ async function hide(id) {
   try { await call('quote_live_hide', { p_id: id }); if (g !== QGEN) return; LSEQ++; jobs = jobs.filter(function (x) { return x.id !== id; }); if (live && live.id === id) live = null; toast('ลบแล้ว'); bar(); if (page === 'job') jobList(); }
   catch (e) { if (!e.auth) toast(why(e, 'ต่อเน็ตไม่ได้ ยังไม่ได้ลบ')); }
 }
+// ชื่อไฟล์ = เลขใบ + ชื่อลูกค้า (ตัด บริษัท/จำกัด/(สำนักงานใหญ่) และอักขระที่ใช้เป็นชื่อไฟล์ไม่ได้)
+function fileName(doc, name) {
+  var n = String(name || '').replace(/[\\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\(สำนักงานใหญ่\)/g, ' ').replace(/\s+/g, ' ').trim();
+  var c = n.replace(/^(บริษัท|บจก\.?|หจก\.?|ห้างหุ้นส่วนจำกัด)\s*/, '').replace(/\s*จำกัด(\s*\(มหาชน\))?$/, '').replace(/[ .]+$/, '');
+  return (doc || 'ใบเสนอราคา') + (c || n ? ' ' + (c || n) : '') + '.pdf';
+}
 async function loadFile(j) {
   if (files[j.id]) return; files[j.id] = 'load';
   try {
     var f = await call('quote_live_file', { p_id: j.id }), u = f && typeof f.b64 === 'string' && f.b64.length < 7000000 ? bytes(f.b64) : null;
     if (!u || String.fromCharCode.apply(null, u.subarray(0, 5)) !== '%PDF-') { delete files[j.id]; toast('โหลดไฟล์ไม่สำเร็จ'); return; }
-    files[j.id] = new File([u], (f.doc_no || 'ใบเสนอราคา') + '.pdf', { type: 'application/pdf' });
+    files[j.id] = new File([u], fileName(f.doc_no, j.cust && j.cust.name), { type: 'application/pdf' });
   } catch (e) { delete files[j.id]; if (!e.auth) toast('โหลดไฟล์ไม่สำเร็จ'); }
 }
 function fileOf(id) { var f = files[id]; if (f && f !== 'load') return f; toast('ไฟล์กำลังโหลด กดอีกครั้ง'); if (!f) loadFile(jobOf(id)); return null; }

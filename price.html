@@ -51,13 +51,10 @@ button{cursor:pointer;background:none;border:0}
 .stk{display:block;margin:2px 0 0;font-size:16px;color:var(--text)}
 .stk b{font-size:18px;font-variant-numeric:tabular-nums}
 .stk .warn{font-size:14px}
-/* ช่องราคาช่องเดียว กดแล้วเห็น 4 ราคา */
-.pb{flex:none;min-width:116px;min-height:52px;border:1px solid var(--primary);border-radius:10px;background:var(--surface);color:var(--primary);padding:4px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left}
-.pb i{display:block;font-style:normal;font-size:13px;color:var(--text-2)}
-.pb i.warn{color:var(--warn)}
-.pb b{font-size:17px;white-space:nowrap;font-variant-numeric:tabular-nums}
-.pb b.no{font-size:14px;font-weight:normal;color:var(--text-2)}
-.pb svg{flex:none;width:12px;height:12px}
+/* หน้ารายการโชว์ราคา 1 อย่างเดียว เลือกราคาในหน้าสินค้า */
+.p1{flex:none;text-align:right;color:var(--text-2);font-size:13px}
+.p1 b{display:block;font-size:18px;color:var(--primary);white-space:nowrap;font-variant-numeric:tabular-nums}
+.p1 b.no{font-size:14px;font-weight:normal;color:var(--text-2)}
 .pk{margin-top:7px;padding-top:7px;border-top:1px dashed var(--border);font-size:15px}
 .msg{padding:40px 20px;text-align:center;color:var(--text-2)}
 .cover{position:fixed;inset:0;background:#0008;display:flex;align-items:flex-end;justify-content:center;z-index:5}
@@ -75,7 +72,11 @@ table{border-collapse:collapse;width:100%;margin:8px 0 14px;font-variant-numeric
 th,td{padding:8px 5px;border-bottom:1px solid var(--border);text-align:right;font-size:15px}
 th:first-child,td:first-child{text-align:left}
 th{font-weight:normal;color:var(--text-2);font-size:13px}
-td.use{background:var(--primary);color:#fff;font-weight:bold}
+.pt td{padding:4px 0}
+.pt td:first-child{padding-right:6px}
+.pv{width:100%;min-width:52px;min-height:48px;padding:4px 5px;border-radius:8px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--primary)}
+.pv[aria-pressed=true]{background:var(--primary);color:#fff;font-weight:bold}
+.pv:disabled{color:var(--text-2)}
 .wide{width:100%;min-height:46px;border:1px solid var(--primary);border-radius:10px;color:var(--primary);font-weight:bold;margin:4px 0 12px}
 .ci{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;padding:11px 2px;border-bottom:1px solid var(--border)}
 .ci>span:first-child{min-width:0;overflow-wrap:anywhere}
@@ -89,7 +90,7 @@ td.use{background:var(--primary);color:#fff;font-weight:bold}
 #out{font-size:14px;text-decoration:underline;min-height:44px;color:var(--text-2);display:block;margin:20px auto 0}
 </style>
 <link rel="stylesheet" href="theme.css?v=20261223x">
-<link rel="stylesheet" href="quote.css?v=20261223g">
+<link rel="stylesheet" href="quote.css?v=20261224a">
 </head>
 <body data-module="quote">
 <div id="topfix" aria-hidden="true"></div>
@@ -125,15 +126,12 @@ var P = [], C = [], cust = null, view = [], from = 0, to = 0, hits = [], hitSet 
 // เรียกส่วนใบเสนอราคา (quote.js โหลดทีหลัง) ถ้ายังไม่โหลดก็ข้าม
 function Qh(f, a) { if (typeof window[f] === 'function') window[f](a); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
-function priceBox(i, k, prices) {
-  var r = L.resolve(prices, cust ? cust.lev : 1), fb = r.state === 'fallback';
-  return '<button class="pb" data-p="' + i + ',' + k + '" aria-haspopup="dialog"><span><i' + (fb ? ' class="warn"' : '') + '>' + (r.price ? 'ราคา ' + r.from + (fb ? ' แทน' : '') : 'ดูราคา') + '</i>' + (r.price ? '<b>' + L.money(r.price) + '</b>' : '<b class="no">' + (r.state === 'no-rule' ? 'เลือกเอง' : 'ไม่มีราคา') + '</b>') + '</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 3h10L6 10z" fill="currentColor"/></svg></button>';
-}
+function price1(prices) { return '<div class="p1">ราคา 1' + (prices[0] > 0 ? '<b>' + L.money(prices[0]) + '</b>' : '<b class="no">ไม่ได้ตั้ง</b>') + '</div>'; }
 function packText(p, u) { return esc(u.unit) + (u.pack > 0 ? (u.pack === 1 && u.unit !== p.unit ? '' : ' ละ ' + L.qty(u.pack) + ' ' + esc(p.unit)) : ' <span class="warn">(ACC ไม่ได้ตั้งจำนวน)</span>'); }
 function rowHtml(i) {
   var p = P[i];
-  return '<div class="r' + (hitSet.has(i) ? ' on' : '') + (hits[at] === i ? ' cur' : '') + '" data-i="' + i + '"><div class="g"><button><b class="code">' + esc(p.code) + '</b><span class="nm" style="display:block">' + esc(p.name) + '</span><span class="stk">เหลือ <b>' + L.qty(p.bal) + '</b> ' + esc(p.unit) + (L.stockClash(p) ? ' <span class="warn">· ยอดรายคลังไม่ตรง</span>' : '') + '</span></button>' + priceBox(i, 0, p.p) + '</div>' +
-    p.packs.map(function (u, k) { return '<div class="g pk"><div>' + packText(p, u) + (u.clash ? ' <span class="warn">· ราคาซ้ำไม่ตรงกัน</span>' : '') + (L.packDear(p, u) ? '<p class="sub warn">แพงกว่าซื้อปลีกครบจำนวน</p>' : '') + '</div>' + priceBox(i, k + 1, u.p) + '</div>'; }).join('') + '</div>';
+  return '<div class="r' + (hitSet.has(i) ? ' on' : '') + (hits[at] === i ? ' cur' : '') + '" data-i="' + i + '"><div class="g"><button><b class="code">' + esc(p.code) + '</b><span class="nm" style="display:block">' + esc(p.name) + '</span><span class="stk">เหลือ <b>' + L.qty(p.bal) + '</b> ' + esc(p.unit) + (L.stockClash(p) ? ' <span class="warn">· ยอดรายคลังไม่ตรง</span>' : '') + '</span></button>' + price1(p.p) + '</div>' +
+    p.packs.map(function (u, k) { return '<div class="g pk"><div>' + packText(p, u) + (u.clash ? ' <span class="warn">· ราคาซ้ำไม่ตรงกัน</span>' : '') + (L.packDear(p, u) ? '<p class="sub warn">แพงกว่าซื้อปลีกครบจำนวน</p>' : '') + '</div>' + price1(u.p) + '</div>'; }).join('') + '</div>';
 }
 function chunk(a, b) { var h = ''; for (var k = a; k < b; k++) h += rowHtml(view[k]); return h; }
 function draw(pos, top) {
@@ -189,11 +187,11 @@ function open(title, html, full) { if ($('cover').hidden) back = document.active
 function shut() { $('cover').hidden = true; $('sb').innerHTML = ''; if (pending) { var d = pending; pending = null; apply(d); } if (back && back.isConnected) back.focus({ preventScroll: true }); }
 function detail(i) {
   var p = P[i], all = [{ unit: p.unit, pack: 1, p: p.p, base: true }].concat(p.packs);
-  var h = '<p class="nm">' + esc(p.name) + '</p><p class="sub">' + esc(p.grp) + (p.bar ? ' · บาร์โค้ด ' + esc(p.bar) : '') + '</p>' + (typeof addHtml === 'function' ? addHtml(i) : '') + '<table><tr><th>หน่วย</th><th>ราคา 1</th><th>ราคา 2</th><th>ราคา 3</th><th>ราคา 4</th></tr>' + all.map(function (u) {
-    var x = cust ? L.resolve(u.p, cust.lev) : null;
-    return '<tr><td>' + (u.base ? esc(u.unit) : packText(p, u)) + '</td>' + u.p.map(function (v, k) { return '<td' + (x && x.from === k + 1 ? ' class="use"' : '') + '>' + (v > 0 ? L.money(v) : '–') + '</td>'; }).join('') + '</tr>';
+  var h = '<p class="nm">' + esc(p.name) + '</p><p class="sub">' + esc(p.grp) + (p.bar ? ' · บาร์โค้ด ' + esc(p.bar) : '') + '</p>' + (typeof addHtml === 'function' ? addHtml(i) : '') + '<table class="pt"><tr><th>หน่วย</th><th>ราคา 1</th><th>ราคา 2</th><th>ราคา 3</th><th>ราคา 4</th></tr>' + all.map(function (u, n) {
+    var x = L.resolve(u.p, cust ? cust.lev : 1);
+    return '<tr><td>' + (u.base ? esc(u.unit) : packText(p, u)) + '</td>' + u.p.map(function (v, k) { return '<td><button class="pv" data-k="' + n + '" data-lv="' + (k + 1) + '" aria-label="ราคา ' + (k + 1) + ' ' + (v > 0 ? L.money(v) : 'ไม่ได้ตั้ง') + '" aria-pressed="' + (x.from === k + 1) + '"' + (v > 0 ? '' : ' disabled') + '>' + (v > 0 ? L.money(v) : '–') + '</button></td>'; }).join('') + '</tr>';
   }).join('') + '</table>';
-  if (cust) h += '<p class="sub">แถบน้ำเงิน = ราคาของ ' + esc(cust.name) + '</p>';
+  h += '<p class="sub">กดราคาที่ต้องการ แถบน้ำเงิน = ราคาที่จะใส่ใบ' + (cust ? '<br>' + esc(cust.name) + (L.levelOf(cust.lev) ? ' ใช้ราคา ' + L.levelOf(cust.lev) : ' ยังไม่มีกฎราคา ต้องกดเลือกเอง') : '<br>ยังไม่เลือกลูกค้า ถ้าไม่กดราคา จะใช้ราคาตามลูกค้าที่เลือก') + '</p>';
   h += '<table><tr><th>คงเหลือ</th><th>' + esc(p.unit) + '</th></tr><tr><td>ยอดรวมในทะเบียนสินค้า</td><td>' + L.qty(p.bal) + '</td></tr>' + p.stores.map(function (s) { return '<tr><td>' + esc(s.name) + '</td><td>' + L.qty(s.q) + '</td></tr>'; }).join('') + '</table>';
   if (L.stockClash(p)) h += '<p class="sub warn">ใน ACC ยอดรวมกับยอดรายคลังไม่ตรงกัน ควรนับของจริงก่อนรับปากลูกค้า</p>';
   h += '<button class="wide" id="cost">แสดงทุน</button><div id="costs" hidden><table><tr><th>ทุนที่ตั้งไว้ใน ACC</th><th>บาท</th></tr><tr><td>' + esc(p.unit) + '</td><td>' + (p.cost > 0 ? L.money(p.cost) : 'ไม่ได้ตั้ง') + '</td></tr>' + p.packs.map(function (u) { return '<tr><td>' + packText(p, u) + '</td><td>' + (u.costs.filter(function (c) { return c > 0; }).map(L.money).join(' / ') || 'ไม่ได้ตั้ง') + '</td></tr>'; }).join('') + '</table></div>';
@@ -219,8 +217,7 @@ $('prev').onclick = function () { go(-1); }; $('next').onclick = function () { g
 $('only').onclick = function () { only = !only; show(hits[at]); };
 $('list').onscroll = function () { if (!grow.w) { grow.w = 1; requestAnimationFrame(function () { grow.w = 0; grow(); }); } };
 $('rows').onclick = function (e) {
-  var b = e.target.closest('.pb'), r = e.target.closest('.r'); if (!r) return;
-  if (b && typeof priceSheet === 'function') { var a = b.dataset.p.split(','); priceSheet(+a[0], +a[1]); } else detail(+r.dataset.i);
+  var r = e.target.closest('.r'); if (r) detail(+r.dataset.i);
 };
 $('sb').addEventListener('click', function (e) { var c = e.target.closest('.ci'); if (c && c.dataset.c) { var id = C[+c.dataset.c].id, bk = pick.back; pick.back = false; shut(); setCust(byId(id)); if (!cust) $('cust').textContent = 'ลูกค้ารายนี้ไม่มีใน ACC แล้ว เลือกใหม่'; Qh('quoteSave'); if (bk) review(); } });
 $('cust').onclick = function () { pick.back = false; pick(); }; $('custx').onclick = function () { setCust(null); Qh('quoteSave'); };
@@ -318,6 +315,6 @@ setInterval(function () { if (ready) { offline(); showAge(); } }, 30 * 1000);
   useRole(await RevAuth.currentRole(sb));
 })();
 </script>
-<script src="quote.js?v=20261223g"></script>
+<script src="quote.js?v=20261224a"></script>
 </body>
 </html>

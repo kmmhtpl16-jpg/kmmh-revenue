@@ -116,20 +116,14 @@ function addHtml(i) {
   var p = P[i];
   return '<div>' + unitsOf(p).map(function (u, k) {
     var r = L.resolve(u.p, cust ? cust.lev : 1);
-    return '<div class="uadd" data-u="' + k + '"><div>' + (k ? packText(p, u) : esc(u.unit)) + '<br><b>' + (r.price ? L.money(r.price) : 'ไม่มีราคา') + '</b> <span class="sub">' + (r.price ? (r.state === 'fallback' ? 'ใช้ราคา 1 แทน' : 'ราคา ' + r.from) : '') + '</span>' + (r.price ? '' : '<input class="up" inputmode="decimal" placeholder="ใส่ราคา" aria-label="ราคา">') + '</div><input class="uq" inputmode="decimal" value="1" aria-label="จำนวน ' + esc(u.unit) + '"><button class="go" data-add="' + i + ',' + k + '">ใส่ใบ</button></div>';
+    return '<div class="uadd" data-u="' + k + '"><div>' + (k ? packText(p, u) : esc(u.unit)) + '<br><b class="un">' + (r.price ? L.money(r.price) : 'ไม่มีราคา') + '</b> <span class="sub">' + (r.price ? (r.state === 'fallback' ? 'ใช้ราคา 1 แทน' : 'ราคา ' + r.from) : '') + '</span>' + (r.price ? '' : '<input class="up" inputmode="decimal" placeholder="ใส่ราคา" aria-label="ราคา">') + '</div><input class="uq" inputmode="decimal" value="1" aria-label="จำนวน ' + esc(u.unit) + '"><button class="go" data-add="' + i + ',' + k + '">ใส่ใบ</button></div>';
   }).join('') + '</div>';
 }
-// กดช่องราคาในหน้ารายการ: เห็นครบ 4 ราคา แตะเลือกแล้วใส่ใบได้เลย · ไม่แตะ = ราคาของลูกค้าเหมือนเดิม
-function priceSheet(i, k) {
-  var p = P[i], u = unitsOf(p)[k], r = L.resolve(u.p, cust ? cust.lev : 1), any = u.p.some(function (v) { return v > 0; });
-  open(p.code, '<p class="nm">' + esc(p.name) + '</p><p class="sub">ราคาต่อ ' + (k ? packText(p, u) : esc(u.unit)) + (cust ? ' · ' + esc(cust.name) : '') + '</p>' +
-    (r.state === 'fallback' ? '<p class="sub warn">ไม่ได้ตั้งราคา ' + L.levelOf(cust.lev) + ' ของลูกค้า ใช้ราคา 1 แทน</p>' : '') +
-    '<div class="p4s" role="group" aria-label="เลือกราคา">' + u.p.map(function (v, n) { var on = r.price && r.from === n + 1; return '<button class="p4" data-lv="' + (n + 1) + '" aria-pressed="' + !!on + '"' + (v > 0 ? '' : ' disabled') + '><span>ราคา ' + (n + 1) + (on && cust ? ' <small>ของลูกค้า</small>' : '') + '</span><b>' + (v > 0 ? L.money(v) : 'ไม่ได้ตั้ง') + '</b></button>'; }).join('') + '</div>' +
-    '<div class="uadd"><div>จำนวน (' + esc(u.unit) + ')' + (any ? '' : '<input class="up" inputmode="decimal" placeholder="ใส่ราคา" aria-label="ราคา">') + '</div><input class="uq" inputmode="decimal" value="1" aria-label="จำนวน ' + esc(u.unit) + '"><button class="go" data-add="' + i + ',' + k + '">ใส่ใบ</button></div>');
-}
+// กดราคาในตารางหน้าสินค้า: แถบน้ำเงินย้ายไปราคานั้น และใส่ใบด้วยราคานั้น (แยกตามหน่วย) · ไม่กด = ราคาของลูกค้าเหมือนเดิม
 function pickLevel(b) {
-  $('sb').querySelectorAll('.p4').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
-  $('sb').querySelector('.uadd').dataset.lv = b.dataset.lv;
+  var x = $('sb').querySelector('.uadd[data-u="' + b.dataset.k + '"]'), up = x.querySelector('.up');
+  $('sb').querySelectorAll('.pv[data-k="' + b.dataset.k + '"]').forEach(function (y) { y.setAttribute('aria-pressed', String(y === b)); });
+  x.dataset.lv = b.dataset.lv; x.querySelector('.un').textContent = b.textContent; x.querySelector('.sub:not(.warn)').textContent = 'ราคา ' + b.dataset.lv; if (up) up.remove();
 }
 function add(i, k, box) {
   var p = P[i], u = unitsOf(p)[k], r = L.resolve(u.p, cust ? cust.lev : 1), up = box.querySelector('.up'), qty = Q.num(box.querySelector('.uq').value), lv = +box.dataset.lv || 0, own = lv && u.p[lv - 1] > 0 ? u.p[lv - 1] : 0, price = own || r.price || (up ? Q.num(up.value) : NaN);
@@ -461,7 +455,7 @@ $('sb').addEventListener('click', function (e) {
   if (pend && !(d.step && +bx.dataset.n === pend.n)) { commit(); if (t.id === 'qsave') return; }     // ส่งค่าที่ค้างก่อน · บันทึกต้องรอ ACC กรอกเสร็จแล้วกดใหม่
   if (d.sq) { var sv = Q.num($('svq').value); $('svq').value = Math.max(1, Math.round(((Q.qtyOk(sv) ? sv : 0) + (+d.sq)) * 100) / 100); return; }
   if (d.addsvc) { addSvc(+d.addsvc); return; }
-  if (d.lv && t.closest('.p4')) { pickLevel(t.closest('.p4')); return; }
+  if (d.lv) { pickLevel(t); return; }
   if (d.add) { var a = d.add.split(','); add(+a[0], +a[1], t.closest('.uadd')); }
   else if (d.swdel) del(+d.swdel);
   else if (d.del) { var l = rowsNow()[+d.del]; if (l && confirm('ลบ ' + l.code + ' ออกจากใบ?')) del(+d.del); }

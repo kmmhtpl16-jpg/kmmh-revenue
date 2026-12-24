@@ -3,6 +3,7 @@
 // การซ่อนเมนูไม่ใช่การกันสิทธิ์: ทุกหน้าและทุกฟังก์ชันของฐานต้องเช็กสิทธิ์เองเสมอ
 window.MENU_CONFIG = [
   { id: 'sale', letter: 'A', name: 'ขาย', items: [
-    { id: 'quote', name: 'ใบเสนอราคา', href: 'price.html', roles: ['owner'] }
+    { id: 'quote', name: 'ใบเสนอราคา', href: 'price.html', roles: ['owner'] },
+    { id: 'bill', name: 'บิลขาย', href: 'bill.html', roles: ['owner'] }
   ] }
 ];

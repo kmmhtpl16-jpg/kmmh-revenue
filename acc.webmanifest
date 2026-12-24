@@ -1,0 +1,17 @@
+{
+  "name": "ACC-BILLING — กิจมั่งมีโฮม",
+  "short_name": "เช็กราคา",
+  "id": "./price.html",
+  "start_url": "./price.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#2455A6",
+  "theme_color": "#2455A6",
+  "icons": [
+    {
+      "src": "price-icon-180.png?v=20261221a",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

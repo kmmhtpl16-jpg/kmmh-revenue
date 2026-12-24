@@ -1,12 +1,13 @@
 'use strict';
-/* ---------- บิลขาย: ค้นและเปิดดูอย่างเดียว ---------- */
+/* ---------- ขายเชื่อ - สินค้า (บิลขาย): ค้นและเปิดดูอย่างเดียว ---------- */
 var SB_URL = 'https://hfystbdqjhftrlelmkjm.supabase.co', SB_KEY = 'sb_publishable_Cz_p8O1rAs2ohPDtnKS_BA_LYUGiw8r';
-var $ = function (id) { return document.getElementById(id); }, sb = null, GEN = 0, SEQ = 0, ready = false, busy = false, timer = 0, list = [], more = false, openOnly = false, back = null, okAt = 0, readAt = null, KEEP_MS = 15 * 60 * 1000;
+var FROM = '', TO = '', $ = function (id) { return document.getElementById(id); }, sb = null, GEN = 0, SEQ = 0, ready = false, busy = false, timer = 0, list = [], more = false, openOnly = false, back = null, okAt = 0, readAt = null, KEEP_MS = 15 * 60 * 1000;
 try { sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { storageKey: 'sb-rev-kmmh', persistSession: true, autoRefreshToken: true } }); } catch (e) { }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
 function money(n) { return Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function num(n) { return Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 4 }); }
 function day(d) { return new Date(d + 'T12:00:00+07:00').toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); }
+function sday(d, y) { return new Date(d + 'T12:00:00+07:00').toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', year: y ? '2-digit' : undefined }); }
 function stText(b) { return b.cancel ? '<span class="st x">ยกเลิกแล้ว</span>' : b.rc ? '<span class="st ok">มีใบเสร็จแล้ว</span>' : '<span class="st">ยังไม่มีใบเสร็จ</span>'; }
 
 function draw() {
@@ -15,7 +16,7 @@ function draw() {
     return top + '<button class="r" data-i="' + i + '"><span class="g"><span><b class="code">' + esc(b.no) + '</b><span class="nm" style="display:block">' + esc(b.cust) + '</span></span><span class="am"><b>' + money(b.total) + '</b>' + stText(b) + '</span></span></button>';
   }).join('');
   $('rows').innerHTML = h ? h + (more ? '<button class="more" id="more">ดูบิลเก่ากว่านี้</button>' : '') : '<p class="msg">ไม่เจอบิลที่ค้นหา</p>';
-  $('info').textContent = !list.length ? '' : more ? 'แสดง ' + list.length + ' ใบล่าสุด' : 'เจอ ' + list.length + ' ใบ';
+  $('info').textContent = (!list.length ? '' : more ? 'แสดง ' + list.length + ' ใบล่าสุด' : 'เจอ ' + list.length + ' ใบ') + (FROM && TO ? '\nมีบิล ' + sday(FROM, FROM.slice(0, 4) !== TO.slice(0, 4)) + ' – ' + sday(TO, true) : '');
 }
 function age() {
   if (!readAt) return;
@@ -41,7 +42,7 @@ async function load(next) {
   var r = await call('bill_view_list', { p_q: $('q').value.trim(), p_open: openOnly, p_date: last ? last.date : null, p_no: last ? last.no : null });
   if (!r || n !== SEQ) return;                            // มีคำค้นใหม่กว่าแล้ว ทิ้งผลเก่า
   if (r.bad) { if (next) { $('more').disabled = false; $('more').textContent = r.bad; } else { list = []; more = false; $('info').textContent = ''; $('rows').innerHTML = '<p class="msg">' + r.bad + '</p>'; } return; }
-  more = r.data.list.length > 50; list = (last ? list : []).concat(r.data.list.slice(0, 50)); readAt = r.data.read_at; age(); draw(); if (!next) $('list').scrollTop = 0;
+  more = r.data.list.length > 50; list = (last ? list : []).concat(r.data.list.slice(0, 50)); readAt = r.data.read_at; FROM = r.data.from; TO = r.data.to; age(); draw(); if (!next) $('list').scrollTop = 0;
 }
 function sheet(t, h) { if ($('cover').hidden) back = document.activeElement; $('st').textContent = t; $('sb').innerHTML = h; $('sb').scrollTop = 0; $('cover').hidden = false; $('close').focus({ preventScroll: true }); }
 function shut() { SHOWN = null; $('cover').hidden = true; $('sb').innerHTML = ''; if (back && back.isConnected) back.focus({ preventScroll: true }); }
@@ -51,16 +52,25 @@ async function detail(no) {
   if (!r || SHOWN !== my) return; if (r.bad) { $('sb').innerHTML = '<p class="msg">' + r.bad + '</p>'; return; }
   var b = r.data, s = 0, kv = function (a, v) { return '<div class="kv"><span>' + a + '</span><span>' + v + '</span></div>'; };
   var h = '<p class="nm"><b>' + esc(b.cust) + '</b></p><p class="sub">' + esc(day(b.date)) + (b.sale ? ' · ' + esc(b.sale) : '') + '</p><p class="nm">' + stText(b) + '</p>';
-  h += b.lines.map(function (l, i) { s += Math.round(Number(l.amt || 0) * 100); return '<div class="ln"><p><b>' + (i + 1) + '. ' + esc(l.code || 'ค่าบริการ') + '</b></p><p class="nm">' + esc(l.name) + '</p><div class="g"><span>' + num(l.qty) + ' ' + esc(l.unit) + ' × ' + money(l.price) + '</span><b>' + money(l.amt) + '</b></div></div>'; }).join('');
+  h += b.lines.map(function (l, i) {   // คนอ่านชื่อสินค้าเป็นหลัก รหัสตัวเล็กไว้เทียบกับ ACC
+    s += Math.round(Number(l.amt || 0) * 100);
+    return '<div class="ln"><p class="pn">' + (i + 1) + '. ' + esc(l.name || (l.code ? 'ไม่พบชื่อในทะเบียนสินค้า' : 'ค่าบริการ')) + '</p>' + (l.code ? '<p class="cd">' + esc(l.code) + '</p>' : '')
+      + '<div class="g"><span>' + num(l.qty) + ' ' + esc(l.unit) + ' × ' + money(l.price) + '</span><b>' + money(l.amt) + '</b></div></div>';
+  }).join('');
   if (Math.abs(s - Math.round(Number(b.amt || 0) * 100)) > 1) h += '<p class="sub" style="color:var(--warn)">รายการที่ดึงมาไม่ครบหรือยอดไม่ตรงกับหัวบิล ดูใน ACC</p>';
   if (Number(b.disc)) h += kv('ส่วนลด', money(b.disc)); if (Number(b.vat)) h += kv('VAT', money(b.vat));
   h += '<div class="sum"><span>รวม</span><b>' + money(b.total) + '</b></div>';
-  h += b.pays.map(function (p) { return kv('ใบเสร็จ ' + esc(p.no) + '<br><span class="sub">' + esc(day(p.date)) + '</span>', 'รับ ' + money(p.amt) + (Number(p.cn) ? '<br><span class="sub">หักลดหนี้ ' + money(p.cn) + '</span>' : '')); }).join('');
+  var doc = function (t, x, sub, v) { return kv(t + ' ' + esc(x.no) + '<br><span class="sub">' + (x.date ? esc(day(x.date)) : '') + (sub ? ' · ' + esc(sub) : '') + '</span>', v); };
+  var d = b.deps.map(function (x) { return doc('มัดจำ', x, '', 'หัก ' + money(x.amt)); })
+    .concat(b.cns.map(function (x) { return doc('ใบลดหนี้', x, (x.why || '') + (x.src !== b.no && x.src ? ' · จากบิล ' + x.src : x.dst && x.dst !== b.no ? ' · ไปหักบิล ' + x.dst : ''), money(x.amt)); }))
+    .concat(b.dns.map(function (x) { return doc('ใบเพิ่มหนี้', x, x.why, money(x.amt)); }))
+    .concat(b.pays.map(function (x) { return doc('ใบเสร็จ', x, Number(x.cn) ? 'หักลดหนี้ ' + money(x.cn) : '', 'รับ ' + money(x.amt)); }));
+  if (d.length) h += '<h3 class="dochd">เอกสารที่เกี่ยวข้อง</h3>' + d.join('');
   $('sb').innerHTML = h;
 }
 /* ---------- ล็อกอินเจ้าของ ---------- */
 function gate(msg, deny) {
-  GEN++; SEQ++; ready = false; clearTimeout(timer); list = []; more = false; readAt = null; back = null; SHOWN = null;
+  GEN++; SEQ++; ready = false; clearTimeout(timer); list = []; more = false; readAt = null; FROM = TO = ''; back = null; SHOWN = null;
   $('rows').innerHTML = ''; $('sb').innerHTML = ''; $('st').textContent = ''; $('cover').hidden = true; $('old').hidden = true; $('q').value = ''; $('qx').hidden = true; $('asof').textContent = ''; $('info').textContent = '';
   $('gate').hidden = false; $('gmsg').textContent = msg; $('gerr').textContent = ''; $('pin').hidden = $('gin').hidden = !!deny; $('gout').hidden = !deny; window.menuRole(null);
 }

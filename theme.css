@@ -42,6 +42,7 @@ header button:focus-visible,#gate button:focus-visible,#gate input:focus-visible
 #drawer[hidden]{display:none}
 #dpanel{width:84%;max-width:360px;height:100%;background:var(--surface);color:var(--text);display:flex;flex-direction:column;box-shadow:4px 0 24px rgba(0,0,0,.25);animation:dslide .2s ease-out}
 .dh{flex:none;display:flex;align-items:center;gap:8px;background:var(--primary-dark);color:var(--on-primary);padding:calc(8px + env(safe-area-inset-top)) 6px 8px 16px}
+#dpanel .dh{margin:0}   /* quote.css มี .dh ของตัวเอง (หัววันที่) */
 .dh h2{flex:1;margin:0;font-size:18px}
 .dh button{width:44px;height:44px;font-size:20px}
 .dh button:focus-visible{outline-color:#fff;outline-offset:-3px}

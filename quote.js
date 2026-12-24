@@ -258,13 +258,16 @@ function noOf(j) { return j && j.no ? 'ใบมือถือ ' + String(j.no)
 var SOLD = {}, SSEQ = 0, SAT = 0;
 async function loadSold() {
   var n = ++SSEQ; try { var d = await call('quote_live_sold'); if (n !== SSEQ) return; SOLD = d || {}; SAT = Date.now(); } catch (e) { return; }   // ฐานยังไม่มีส่วนนี้ = ไม่มีป้าย
-  drawJobs(); var b = $('sb').querySelector('#soldbox'), j = b && jobOf(b.dataset.id); if (j) { b.innerHTML = soldHtml(j); $('sb').querySelector('#editbox').innerHTML = editHtml(j); }
+  drawJobs(); var b = $('sb').querySelector('#soldbox'), j = b && jobOf(b.dataset.id); if (j) { b.innerHTML = soldHtml(j); $('sb').querySelector('#editbox').innerHTML = editHtml(j); if (voided(j) && $('sb').querySelector('[data-share]')) $('sb').querySelector('#sharebox').innerHTML = shareHtml(j); }
+  clearTimeout(voidT); if (!document.hidden && Object.keys(SOLD).some(function (k) { return voiding(SOLD[k]); })) voidT = setTimeout(loadSold, 2500);
 }
 function soldOf(j) { return j && j.state === 'done' && j.doc_no ? SOLD[j.doc_no] || null : null; }
+function voided(j) { var s = soldOf(j); return !!s && s.void === true; }
+function voiding(s) { return !!s && !s.void && !!s.ask && (s.ask.state === 'wait' || s.ask.state === 'run'); }
 function sales(s) { return s ? s.bills.filter(function (b) { return !b.cancel; }) : []; }
 function soldHtml(j) {
   var s = soldOf(j), v = sales(s), dead = s ? s.bills.filter(function (b) { return b.cancel; }) : []; if (!s) return '';
-  var h = '<p class="state' + (v.length ? ' ok' : ' none') + '">' + (v.length ? 'เปิดขายแล้ว' + (v.length > 1 ? ' ' + v.length + ' บิล' : '') : 'ยังไม่เปิดขาย') + '</p>';
+  var h = s.void ? '<p class="state lost">ยกเลิกแล้วใน ACC</p>' + (v.length ? '<p class="warnline">มีบิลขายที่อ้างถึงใบนี้ ดูใน ACC</p>' : '') : voiding(s) ? '<p class="state work">กำลังยกเลิกใน ACC</p>' : '<p class="state' + (v.length ? ' ok' : ' none') + '">' + (v.length ? 'เปิดขายแล้ว' + (v.length > 1 ? ' ' + v.length + ' บิล' : '') : 'ยังไม่เปิดขาย') + '</p>';
   h += v.map(function (b) { return '<button class="ci" data-bill="' + esc(j.id) + '" data-no="' + esc(b.no) + '"><span>' + esc(b.no) + '<br><span class="sub">' + esc(b.date) + (s.diff && s.diff.length ? ' · ต่างจากใบเสนอราคา ' + s.diff.length + ' รายการ' : '') + '</span></span><span class="end">' + L.money(+b.total) + '<br>ดูบิล</span></button>'; }).join('');
   if (v.length > 1) h += '<p class="sub">รวมทุกบิล ' + L.money(v.reduce(function (a, b) { return a + (+b.total); }, 0)) + ' · เสนอราคาไว้ ' + L.money(+j.total) + '</p>';
   if (dead.length) h += '<p class="sub">บิลขายที่ยกเลิกแล้ว: ' + dead.map(function (b) { return esc(b.no); }).join(', ') + '</p>';
@@ -275,8 +278,33 @@ function soldHtml(j) {
 }
 // เปิดขายแล้ว = แก้ใบเสนอราคาไม่ได้ (คอมร้านเช็กไฟล์ ACC ซ้ำอีกชั้นก่อนเปิดใบและก่อนบันทึก)
 function editHtml(j) {
-  if (j.state !== 'done') return ''; if (sales(soldOf(j)).length) return '<p class="sub">ใบนี้เปิดขายแล้ว แก้ไขใบเสนอราคาไม่ได้</p>';
-  return j.lines.length > 1 ? '<button class="wide" data-edit="' + esc(j.id) + '">แก้ไขใบนี้</button>' : '<p class="sub">ใบที่มีรายการเดียว แก้จากมือถือไม่ได้ แก้ใน ACC แทน</p>';
+  if (j.state !== 'done') return ''; var s = soldOf(j); if (voided(j)) return '<p class="sub">ใบนี้ยกเลิกแล้ว แก้ไขและแชร์ไม่ได้</p>'; if (voiding(s)) return '<p class="sub">รอคอมที่ร้านยกเลิกใบนี้ ปิดหน้านี้ได้</p>';
+  if (sales(soldOf(j)).length) return '<p class="sub">ใบนี้เปิดขายแล้ว แก้ไขใบเสนอราคาไม่ได้</p>';
+  return (j.lines.length > 1 ? '<button class="wide" data-edit="' + esc(j.id) + '">แก้ไขใบนี้</button>' : '<p class="sub">ใบที่มีรายการเดียว แก้จากมือถือไม่ได้ แก้ใน ACC แทน</p>') +
+    (s && s.ask && s.ask.state === 'fail' ? '<p class="err">ยกเลิกไม่สำเร็จ: ' + esc(s.ask.why || '') + '</p>' : '') +
+    (!s || s.void !== false ? '' : s.also.length ? '<p class="sub">มี ' + s.also.map(function (a) { return esc(a.kind + ' ' + a.no); }).join(', ') + ' อ้างถึง ยกเลิกจากมือถือไม่ได้</p>' : '<button class="wide quiet" data-void="' + esc(j.id) + '">ยกเลิกใบนี้</button>');
+}
+function shareHtml(j) {
+  if (!j.pages) return '<p class="err">' + esc(j.why || 'ไฟล์หมดอายุแล้ว (เก็บ 30 วัน) เปิดใบนี้ใน ACC แทน') + '</p>';
+  return (voided(j) ? '' : '<button class="go big" data-share="' + esc(j.id) + '">แชร์ไฟล์ PDF</button><button class="wide" id="qpics" data-pics="' + esc(j.id) + '" disabled>กำลังเตรียมรูป…</button>') + '<button class="wide" data-view="' + esc(j.id) + '">เปิดดู</button>' + (j.pages > 1 ? '<p class="sub">' + j.pages + ' หน้า</p>' : '');
+}
+// ยกเลิกใบเสนอราคาใน ACC: ถามยืนยันก่อนเสมอ · ฐานกับคอมร้านเช็กบิลขายซ้ำอีก 2 ชั้น
+var voidKey = null, voidT = null, voidBusy = false;
+async function askVoid(id) {
+  var g = QGEN, j = jobOf(id); if (!j) return; await loadSold(); if (g !== QGEN || !canVoid(j)) return;
+  page = 'void'; open('ยกเลิก ' + j.doc_no, '<p class="nm"><b>' + esc(j.cust.name) + '</b></p><p class="sub">' + j.lines.length + ' รายการ</p><div class="sum"><span>รวม</span><span>' + L.money(+j.total) + '</span></div><p class="warnline">ยกเลิกแล้ว <b>เอากลับมาจากมือถือไม่ได้</b><br>รายการสินค้ากับหมายเหตุในใบนี้จะหายจาก ACC และยอดเป็น 0</p><p class="sub">ถ้าส่งใบนี้ให้ลูกค้าแล้ว อย่าลืมบอกลูกค้าด้วย</p><button class="go big bad" id="vyes" data-id="' + esc(id) + '">ยืนยันยกเลิกใบ ' + esc(j.doc_no) + '</button><button class="wide" data-job="' + esc(id) + '">ไม่ยกเลิก</button>', true); page = 'void';
+}
+function canVoid(j) {
+  var s = soldOf(j), m = !s || typeof s.void !== 'boolean' ? 'คอมร้านยังไม่ได้เช็กใบนี้ ลองใหม่อีก 1 นาที' : s.void ? 'ใบนี้ยกเลิกแล้ว' : sales(s).length ? 'ใบนี้เปิดขายแล้ว ยกเลิกไม่ได้' : s.also.length ? 'มีเอกสารอื่นอ้างถึงใบนี้ ยกเลิกไม่ได้' : voiding(s) ? 'กำลังยกเลิกอยู่' : active(live) ? 'มีใบที่เปิดค้างอยู่ ทำให้จบก่อน' : !pcReady() ? pcWhy() : '';
+  if (m) toast(m); return !m;
+}
+async function doVoid(id) {
+  var g = QGEN, j = jobOf(id); if (!j || voidBusy) return; voidBusy = true;
+  try {
+    if (!voidKey || voidKey.id !== id) voidKey = { id: id, key: newKey() };
+    await call('quote_live_void', { p_key: voidKey.key, p_id: id }); if (g !== QGEN) return; voidKey = null; await loadSold(); if (g === QGEN && page === 'void') showJob(id);
+  } catch (e) { if (g === QGEN && !e.auth) { if (e.db) voidKey = null; toast(e.db ? why(e, 'สั่งยกเลิกไม่สำเร็จ') : 'ต่อเน็ตไม่ได้ กดยืนยันอีกครั้ง'); if (e.db) { await loadSold(); if (g === QGEN && page === 'void') showJob(id); } else if ($('vyes')) $('vyes').disabled = false; } }
+  finally { if (g === QGEN) voidBusy = false; }
 }
 function showBill(id, no) {
   var j = jobOf(id), s = soldOf(j), b = s && s.bills.find(function (x) { return x.no === no; }); if (!b) { toast('ข้อมูลเปลี่ยนไป เปิดใหม่อีกครั้ง'); return; }
@@ -295,7 +323,7 @@ function showJob(id) {
   if (j.edit_doc && j.state !== 'done') { page = 'job'; open('แก้ไข ' + j.edit_doc, '<p class="nm"><b>' + esc(j.cust.name) + '</b></p><p class="err">' + esc(j.why || 'ไม่ได้บันทึกที่แก้') + '</p><p class="sub">ใบเดิมยังอยู่ในรายการ "ใบที่ออก"</p><button class="wide quiet" data-hide="' + esc(id) + '">ลบออกจากรายการ</button>', true); page = 'job'; return; }
   var h = '<p class="nm"><b>' + esc(j.cust.name) + '</b></p><p class="sub">' + (j.no ? noOf(j) + ' · ' : '') + j.lines.length + ' รายการ · รวม ' + L.money(+j.total) + '</p>';
   if (j.state === 'done') h += '<div id="soldbox" data-id="' + esc(id) + '">' + soldHtml(j) + '</div>';
-  if (j.state === 'done') h += j.pages ? '<button class="go big" data-share="' + esc(id) + '">แชร์ไฟล์ PDF</button><button class="wide" id="qpics" data-pics="' + esc(id) + '" disabled>กำลังเตรียมรูป…</button><button class="wide" data-view="' + esc(id) + '">เปิดดู</button>' + (j.pages > 1 ? '<p class="sub">' + j.pages + ' หน้า</p>' : '') : '<p class="err">' + esc(j.why || 'ไฟล์หมดอายุแล้ว (เก็บ 30 วัน) เปิดใบนี้ใน ACC แทน') + '</p>';
+  if (j.state === 'done') h += '<div id="sharebox">' + shareHtml(j) + '</div>';
   else h += '<p class="err">' + esc(j.why || 'ใบนี้ไม่ได้บันทึกใน ACC') + '</p>' + (j.lines.length ? '<button class="go big" data-again="' + esc(id) + '">ทำใบใหม่ด้วยรายการนี้</button>' : '') + (j.no && !j.doc_no ? '<button class="wide quiet" data-hide="' + esc(id) + '">ลบออกจากรายการ</button>' : '');
   h += '<div id="editbox">' + editHtml(j) + '</div>';
   page = 'job'; open(j.state === 'done' ? j.doc_no : ST[j.state], h, true); page = 'job';
@@ -359,13 +387,13 @@ async function loadPics(id) {
   if (g === QGEN && !late) picsBtn(id);
 }
 async function sharePics(id) {
-  var p = pics[id]; if (!Array.isArray(p)) { loadFile(jobOf(id)); return; }
+  if (voided(jobOf(id))) { toast('ใบนี้ยกเลิกแล้ว แชร์ไม่ได้'); return; } var p = pics[id]; if (!Array.isArray(p)) { loadFile(jobOf(id)); return; }
   var d = { files: p, text: 'ใบเสนอราคา ' + p[0].name.replace(/( หน้า 1 จาก \d+)?\.jpg$/, '') };          // ข้อความไปพร้อมรูป เช่น "ใบเสนอราคา QT6912-0281 รุ่งชัย น้ำโสม"
   try { if (navigator.canShare && !navigator.canShare(d)) delete d.text; if (navigator.canShare && navigator.canShare(d)) { await navigator.share(d); return; } } catch (e) { if (e.name === 'AbortError') return; }
   toast('แชร์รูปไม่ได้ ใช้ปุ่มแชร์ไฟล์ PDF แทน');          // ไม่ดาวน์โหลดทีละรูปแทน เพราะอาจได้ไม่ครบหน้า
 }
 async function share(id) {
-  var f = fileOf(id); if (!f) return;
+  if (voided(jobOf(id))) { toast('ใบนี้ยกเลิกแล้ว แชร์ไม่ได้'); return; } var f = fileOf(id); if (!f) return;
   try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; } } catch (e) { if (e.name === 'AbortError') return; }
   viewFile(id, true);
 }
@@ -379,7 +407,7 @@ async function edit(id) {
   if (opening || starting) return; opening = true; var g = QGEN, j = jobOf(id);
   try {
     var ok = await list(); if (g !== QGEN) return; if (!ok) { toast('ต่อเน็ตไม่ได้'); return; } if (active(live)) { toast('มีใบที่เปิดค้างอยู่'); review(); return; } if (!pcReady()) { toast(pcWhy()); return; }
-    await loadSold(); if (g !== QGEN) return; if (sales(soldOf(j)).length) { toast('ใบนี้เปิดขายแล้ว แก้ไขไม่ได้'); return; }
+    await loadSold(); if (g !== QGEN) return; if (sales(soldOf(j)).length) { toast('ใบนี้เปิดขายแล้ว แก้ไขไม่ได้'); return; } if (voided(j) || voiding(soldOf(j))) { toast('ใบนี้ยกเลิกแล้ว แก้ไขไม่ได้'); return; }
     var c = byId(j.cust.id); if (!c) { toast('ลูกค้ารายนี้ไม่มีใน ACC แล้ว'); return; }
     if (!editKey || editKey.id !== id) editKey = { id: id, key: newKey() }; out = [];
     var q = await call('quote_live_edit', { p_key: editKey.key, p_id: id }); editKey = null; setCust(c); take(q); bar(); review(); tick();
@@ -390,7 +418,7 @@ async function edit(id) {
 var jobsHtml = '';
 function drawJobs() {
   if ($('jobs').hidden) return;
-  var h = (pcs ? '<p class="state ' + (pcReady() ? 'ok' : 'lost') + '">คอมที่ร้าน: ' + esc(pcReady() ? 'พร้อม' : pcWhy()) + '</p>' : '') + (jobs.length ? jobs.map(function (j) { return '<button class="ci" data-job="' + esc(j.id) + '"><span>' + esc(j.cust.name) + '<br><span class="sub">' + (j.doc_no ? esc(j.doc_no) + (j.edit_doc ? ' (แก้ไขแล้ว)' : '') + ' · ' : j.edit_doc ? 'แก้ไข ' + esc(j.edit_doc) + ' · ' : '') + (j.no && !j.edit_doc ? noOf(j) + ' · ' : '') + j.lines.length + ' รายการ' + (sales(soldOf(j)).length ? '<br>' + sales(soldOf(j)).map(function (b) { return esc(b.no); }).join(', ') : '') + '</span></span><span class="end">' + L.money(+j.total) + '<br>' + (j.edit_doc && j.state === 'cancel' ? 'ไม่ได้แก้' : sales(soldOf(j)).length ? '<span class="sold">เปิดขายแล้ว</span>' : ST[j.state]) + '</span></button>'; }).join('') : '<p class="msg">ยังไม่มีใบที่ออกจากมือถือ (เก็บ 30 วัน)</p>');
+  var h = (pcs ? '<p class="state ' + (pcReady() ? 'ok' : 'lost') + '">คอมที่ร้าน: ' + esc(pcReady() ? 'พร้อม' : pcWhy()) + '</p>' : '') + (jobs.length ? jobs.map(function (j) { return '<button class="ci" data-job="' + esc(j.id) + '"><span>' + esc(j.cust.name) + '<br><span class="sub">' + (j.doc_no ? esc(j.doc_no) + (j.edit_doc ? ' (แก้ไขแล้ว)' : '') + ' · ' : j.edit_doc ? 'แก้ไข ' + esc(j.edit_doc) + ' · ' : '') + (j.no && !j.edit_doc ? noOf(j) + ' · ' : '') + j.lines.length + ' รายการ' + (sales(soldOf(j)).length ? '<br>' + sales(soldOf(j)).map(function (b) { return esc(b.no); }).join(', ') : '') + '</span></span><span class="end">' + L.money(+j.total) + '<br>' + (j.edit_doc && j.state === 'cancel' ? 'ไม่ได้แก้' : voided(j) ? '<span class="sold off">ยกเลิกแล้ว</span>' : voiding(soldOf(j)) ? 'กำลังยกเลิก' : sales(soldOf(j)).length ? '<span class="sold">เปิดขายแล้ว</span>' : ST[j.state]) + '</span></button>'; }).join('') : '<p class="msg">ยังไม่มีใบที่ออกจากมือถือ (เก็บ 30 วัน)</p>');
   if (h !== jobsHtml) $('jobs').innerHTML = jobsHtml = h;
 }
 function tab(t) {
@@ -440,7 +468,8 @@ $('sb').addEventListener('click', function (e) {
   else if (d.step) { // กดหลายทีติดกัน = ส่งครั้งเดียวหลังหยุดกด
     var box = t.closest('.ln'), i = box.querySelector('[data-f=qty]'), v = Q.num(i.value); i.value = Math.max(1, Math.round(((Q.qtyOk(v) ? v : 0) + (+d.step)) * 100) / 100);
     var ln = rowsNow()[+box.dataset.n]; if (!ln) return; pend = { n: +box.dataset.n, code: ln.code, qty: Q.num(i.value), price: priceIn(box) }; clearTimeout(stepT); stepT = setTimeout(commit, 900); }
-  else if (d.bill) showBill(d.bill, d.no); else if (d.job) showJob(d.job); else if (d.share) share(d.share); else if (d.pics) sharePics(d.pics); else if (d.view) viewFile(d.view, false); else if (d.again) again(d.again); else if (d.edit) edit(d.edit); else if (d.hide) hide(d.hide);
+  else if (d.bill) showBill(d.bill, d.no); else if (d.job) showJob(d.job); else if (d.share) share(d.share); else if (d.pics) sharePics(d.pics); else if (d.view) viewFile(d.view, false); else if (d.again) again(d.again); else if (d.edit) edit(d.edit); else if (d.hide) hide(d.hide); else if (d.void) askVoid(d.void);
+  else if (t.id === 'vyes') { t.disabled = true; doVoid(t.dataset.id); }
   else if (t.id === 'qretry') begin(); else if (t.id === 'qmore') { shut(); page = ''; tab('price'); $('q').focus(); }
   else if (t.id === 'qhas') seenAcc(true); else if (t.id === 'qnone') seenAcc(false);
   else if (t.id === 'qsave') { if (waiting() || live.state !== 'open') refresh(true); else confirmSave(); } else if (t.id === 'qback') review(); else if (t.id === 'qdrop') drop();
@@ -464,13 +493,13 @@ $('slist').addEventListener('click', function (e) { var t = e.target.closest('[d
 $('tabs').addEventListener('keydown', function (e) { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); var ts = [].filter.call(this.children, function (x) { return !x.hidden; }), i = ts.findIndex(function (x) { return x.tabIndex === 0; }), t = ts[(i + (e.key === 'ArrowRight' ? 1 : ts.length - 1)) % ts.length]; t.click(); t.focus(); });
 $('jobs').addEventListener('click', function (e) { var t = e.target.closest('[data-job]'); if (t) showJob(t.dataset.job); });
 $('cust').onclick = function () { if (active(live)) { toast('เปลี่ยนลูกค้าต้องทิ้งใบที่เปิดอยู่ก่อน'); return; } pick.back = false; want = null; pick(); };
-document.addEventListener('visibilitychange', function () { if (document.hidden) return; if (active(live)) pull(); else if (!$('jobs').hidden) list(); });
+document.addEventListener('visibilitychange', function () { if (document.hidden) return; if (active(live)) pull(); else if (!$('jobs').hidden) list(); else if ($('sb').querySelector('#soldbox')) loadSold(); });
 
 /* ---------- เรียกจากหน้าเช็กราคา (ผ่าน Qh) ---------- */
 function quoteReady() { list(); loadSvc(); }
 function quoteBar() { bar(); }
 function quoteSave() { bar(); }
 // สิทธิ์หลุด/ออกจากระบบ: ล้างใบ ชื่อลูกค้า ภาพจอ และไฟล์ออกจากหน้า (ใบที่เปิดค้างยังอยู่ที่ฐาน ล็อกอินใหม่ทำต่อได้)
-function quoteForget() { QGEN++; pics = {}; clearTimeout(poll); clearTimeout(stepT); clearTimeout(flushT); pend = null; opening = false; urls.forEach(function (u) { URL.revokeObjectURL(u); }); urls = []; $('sb').innerHTML = ''; $('cover').hidden = true; live = null; jobs = []; SOLD = {}; SSEQ++; out = []; files = {}; want = null; startKey = null; editKey = null; starting = sending = false; pcs = null; page = ''; shotNo = 0; if (shotUrl) URL.revokeObjectURL(shotUrl); shotUrl = null; $('big').hidden = true; $('qbig').removeAttribute('src'); $('toast').hidden = true; SV = []; $('sq').value = ''; $('slist').innerHTML = ''; $('tsvc').hidden = true; tab('price'); bar(); }
+function quoteForget() { QGEN++; pics = {}; clearTimeout(poll); clearTimeout(stepT); clearTimeout(flushT); pend = null; opening = false; urls.forEach(function (u) { URL.revokeObjectURL(u); }); urls = []; $('sb').innerHTML = ''; $('cover').hidden = true; live = null; jobs = []; SOLD = {}; SSEQ++; clearTimeout(voidT); voidKey = null; voidBusy = false; out = []; files = {}; want = null; startKey = null; editKey = null; starting = sending = false; pcs = null; page = ''; shotNo = 0; if (shotUrl) URL.revokeObjectURL(shotUrl); shotUrl = null; $('big').hidden = true; $('qbig').removeAttribute('src'); $('toast').hidden = true; SV = []; $('sq').value = ''; $('slist').innerHTML = ''; $('tsvc').hidden = true; tab('price'); bar(); }
 function quoteGate() { quoteForget(); }
 bar();

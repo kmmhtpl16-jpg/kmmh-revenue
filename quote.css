@@ -89,3 +89,5 @@ a.wide{display:flex;align-items:center;justify-content:center;text-decoration:no
 .dh{margin:16px 0 4px;font-size:16px}
 .dl{list-style:none;margin:0 0 14px;padding:0}
 .dl li{padding:9px 12px;margin:0 0 6px;border-radius:9px;background:var(--warn-bg);font-size:14px;overflow-wrap:anywhere}
+.ci .end .sold.off:last-child{background:var(--error)}
+.go.bad{background:var(--error)}

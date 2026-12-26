@@ -2513,7 +2513,9 @@ window.unmatchPending=async function(id){
     if(_kids.length){ var _d=await sb.from("rev_pending").delete().eq("carry_from_id",id).eq("status","open");
       if(_d.error){ alert("ลบแถวยอดยกมาไม่สำเร็จ: "+_d.error.message); return; } }
   }catch(e){}
-  var u=await sb.from("rev_pending").update({status:"open",matched_bill_no:null,matched_date:null,confirmed_by:null,match_batch:null,match_note_id:null}).eq("id",id);
+  /* 26 ธ.ค.69: เปิดเงินคืนเฉพาะชุดที่เรายกเลิก — ถ้ามีคนยกเลิกแล้วจับคู่ใหม่ไปก่อน ห้ามเปิดทับ */
+  var uq=sb.from("rev_pending").update({status:"open",matched_bill_no:null,matched_date:null,confirmed_by:null,match_batch:null,match_note_id:null}).eq("id",id).eq("status","matched");
+  var u=await (p.match_batch?uq.eq("match_batch",p.match_batch):uq);
   if(u.error){ alert("ยกเลิกไม่สำเร็จ: "+u.error.message); return; }
   alert("ยกเลิกการจับคู่แล้ว — เงินกลับไปรอจับคู่");
   loadPending(); if(window.refreshOpenDay) refreshOpenDay();
@@ -2756,13 +2758,35 @@ window.matchKM=async function(id){
   mpOpen('<h3>จับคู่ '+TH(MP_P.amount)+' ฿ — เลือกบิลขาย (เก่าสุดบน)</h3>'+
     '<div class="mpmut">จาก '+esc(MP_P.from_name||"")+' · ติ๊กบิลที่เงินก้อนนี้ปิด</div>'+
     (_hc?('<div style="margin-top:6px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px;padding:5px 8px;font-size:12.5px;color:#6d28d9">🔁 บัญชีนี้เคยจ่ายในชื่อ <b>'+esc(_hc)+'</b>'+(_h.hit_count>1?(' ('+_h.hit_count+' ครั้ง)'):'')+' — ยกบิลของลูกค้ารายนี้ขึ้นบนให้แล้ว</div>'):'')+
+    '<div id="mpAccLink"></div>'+
     '<div style="margin-top:8px;position:relative"><input id="mpKMq" type="search" autocomplete="off" placeholder="🔎 พิมพ์เลขบิล หรือ ชื่อลูกค้า เพื่อยกขึ้นบนสุด" oninput="mpFilterKM()" style="width:100%;box-sizing:border-box;font-size:14px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px"><div id="mpKMfound" class="mpmut" style="margin-top:4px;display:none"></div></div>'+
     '<div style="max-height:320px;overflow:auto;margin-top:8px"><table><thead><tr><th></th><th>วันที่</th><th>เลขบิล</th><th>ลูกค้า</th><th class="num">คงเหลือ</th></tr></thead><tbody id="mpKMtb">'+rows+'<tr id="mpKMsep" style="display:none"><td colspan="5" class="mpmut" style="background:#f8fafc;text-align:center;padding:4px">— บิลอื่น ๆ —</td></tr></tbody></table></div>'+
     '<div class="mpbar"><span id="mpKMmsg">เลือก 0 บิล</span><b id="mpKMsum" style="color:#2563eb">0.00 ฿</b></div>'+
     '<div id="mpKMshort"></div>'+
     '<div class="mpfoot"><button class="btn sec" onclick="mpClose()">ปิด</button><button class="btn" id="mpKMdo" disabled onclick="mpDoKM()">✓ จับคู่ &amp; ปิดบิล</button></div>');
   try{ var _q=document.getElementById("mpKMq"); if(_q) setTimeout(function(){ _q.focus(); },60); }catch(e){}
+  mpAccSuggest(id);
 };
+/* 26 ธ.ค.69 เงินก้อนนี้ตรงกับใบเสร็จที่กด "ปิดตาม ACC" ไปก่อนแล้ว (บิลเลยไม่อยู่ในรายการ) → เสนอผูกย้อนหลัง
+   ฐานข้อมูลแก้แถวปิดเดิมให้เป็นเงินก้อนนี้ ไม่เพิ่มแถวรับเงินซ้ำ · กดได้เฉพาะการเงิน/เจ้าของ */
+async function mpAccSuggest(id){
+  var r; try{ r=await sb.rpc("rev_credit_acc_link_suggest",{p_pending:id}); }catch(e){ return; }
+  var box=document.getElementById("mpAccLink"); if(!box||MP_PID!==id||!r||r.error||!(r.data||[]).length) return;
+  var can=(ROLE==="finance"||ROLE==="owner");
+  box.innerHTML='<div style="margin-top:8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:8px;font-size:13px"><b style="color:#15803d">ยอดตรงกับบิลที่ปิดตาม ACC ไปแล้ว</b>'+
+    r.data.map(function(x,i){ return '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:6px"><span>'+esc(x.customer||"")+' · '+esc((x.bills||[]).join(", "))+' <span class="mpmut">('+esc(x.rc)+' '+beDate(x.rc_date)+')</span></span>'+
+      (can?'<button class="btn" style="padding:4px 10px;margin:0;white-space:nowrap" data-acclink="'+i+'">ผูกเงินก้อนนี้</button>':'')+'</div>'; }).join("")+
+    (can?'':'<div class="mpmut" style="margin-top:4px">ให้การเงิน/เจ้าของกดผูก — ห้ามเลือกบิลอื่นแทน</div>')+'</div>';
+  box.querySelectorAll("[data-acclink]").forEach(function(b){ b.onclick=function(){ mpAccLink(id,r.data[+b.getAttribute("data-acclink")],b); }; });
+}
+async function mpAccLink(id,x,btn){
+  if(!confirm("ผูกเงิน "+TH(x.need)+" บาท กับบิลที่ปิดไปแล้ว?\n\n"+(x.customer||"")+"\n"+(x.bills||[]).join(", ")+"\n"+x.rc)) return;
+  btn.disabled=true;
+  var r; try{ r=await sb.rpc("rev_credit_acc_link",{p_pending:id,p_rc:x.rc,p_by:ROLE}); }catch(e){ r={error:e}; }
+  var er=r.error?r.error.message:((r.data&&r.data.ok)?"":((r.data&&r.data.error)||"ไม่ทราบสาเหตุ"));
+  if(er){ btn.disabled=false; alert("ผูกไม่สำเร็จ: "+er); return; }
+  mpClose(); alert("ผูกเงินกับบิลที่ปิดไปแล้วเรียบร้อย"); loadPending(); if(window.refreshOpenDay) refreshOpenDay();
+}
 /* ค้นหาบิล: ตัดอักขระคั่นทิ้ง เทียบแบบ "มีคำนี้อยู่" ทุกคำที่พิมพ์ — เจอแล้วยกขึ้นบนสุด ไม่ซ่อนใบอื่น
    (ยกด้วยการย้าย <tr> จริง เลยไม่กระทบช่องติ๊กที่เลือกไว้แล้ว) */
 function mpNorm(x){ return String(x==null?"":x).toLowerCase().replace(/[\s\-_./]/g,""); }
@@ -2818,13 +2842,11 @@ window.mpDoKM=async function(){
     for(var j=0;j<ck.length;j++){ var rem2=num(ck[j].getAttribute("data-rem")); payments.push({bill_id:ck[j].getAttribute("data-id"),pay_date:pdate,amount:rem2,method:MP_P.source||"โอน",ref:"จับคู่ตรวจรายได้"+(mode==="fee"?" (หักค่าธรรมเนียม)":mode==="disc"?" (ส่วนลด)":""),batch_ref:batch,confirmed_by:by||null}); closedNos.push(nos[j]); }
   }
   if(!payments.length){ alert("ไม่มีบิลให้ปิด"); return; }
-  var ins=await sb.from("rev_credit_payments").insert(payments);
+  /* 26 ธ.ค.69: จองเงิน + ลงรับ + คิดยอดบิล ในฐานข้อมูลครั้งเดียว (เดิมส่งทีละคำขอ เน็ตหลุดกลางทาง/กดพร้อมกันแล้วเงินซ้ำหรือค้างได้) */
+  var ins; try{ ins=await sb.rpc("rev_pending_match_km",{p_pending:MP_PID,p_batch:batch,p_payments:payments,p_bill_nos:(closedNos.filter(Boolean).join(", ")||nos.filter(Boolean).join(", ")),p_date:mpToday(),p_by:by||null,p_short:((mode==="fee"||mode==="disc")&&diff>0.009)?diff:0}); }catch(e){ ins={error:e}; }
   if(ins.error){ alert("บันทึกไม่สำเร็จ: "+ins.error.message); return; }
-  var bset={}; payments.forEach(function(p){bset[p.bill_id]=1;});
-  for(var k in bset){ await mpRecompute(k); }
   if(mode==="fee" && diff>0.009){ await sb.from("rev_expenses").insert([{exp_date:pdate,category:"ค่าธรรมเนียมธนาคาร",description:"ส่วนต่างรับชำระ "+(MP_P.from_name||""),amount:diff,source:"credit-match",ref:batch,is_cogs:false,created_by:by||null}]); }
-  await sb.from("rev_pending").update({status:"matched",matched_bill_no:(closedNos.filter(Boolean).join(", ")||nos.filter(Boolean).join(", ")),matched_date:mpToday(),confirmed_by:by||null,match_batch:batch}).eq("id",MP_PID);
-  var carried=(diff<-0.009)? await mpCarryOver(-diff, pdate, batch, by, closedNos.length+" บิล") : null;
+  var carried=num(ins.data&&ins.data.carry)||null;   /* ฐานข้อมูลยกยอดส่วนเกินให้แล้วในครั้งเดียวกัน */
   await rememberPayer(MP_P.from_name, ck[0].getAttribute("data-cust"), nos[0]||null);
   mpClose(); alert("ปิด "+closedNos.length+" บิล"+(mode==="fee"?" · ลงค่าธรรมเนียม "+TH(diff):mode==="disc"?" · ส่วนลด "+TH(diff):mode==="part"?" · แบ่งชำระ":"")+(carried?" · ยกยอดส่วนเกิน "+TH(carried)+" ไปรอจับคู่ "+beDate(nextISO(pdate)):"")); loadPending();
 };

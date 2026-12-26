@@ -4,6 +4,7 @@
 window.MENU_CONFIG = [
   { id: 'sale', letter: 'A', name: 'ขาย', items: [
     { id: 'bill', name: 'ขายเชื่อ - สินค้า', href: 'bill.html', roles: ['owner'] },
-    { id: 'quote', name: 'ใบเสนอราคา', href: 'price.html', roles: ['owner'] }
+    { id: 'quote', name: 'ใบเสนอราคา', href: 'price.html', roles: ['owner'] },
+    { id: 'sales', name: 'ดูยอดขาย', href: 'sales.html', roles: ['owner'] }
   ] }
 ];

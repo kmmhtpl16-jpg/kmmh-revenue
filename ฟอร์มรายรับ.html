@@ -327,8 +327,9 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 const dmy=s=>{const [y,m,d]=s.split('-');return `${+d}/${+m}/${(+y+543)%100}`};
 /* ตัวเลขจากข้อมูล: ตัวเลขจริงใช้ตามนั้น · ข้อความต้องผ่านเกณฑ์ยอดเงิน ไม่งั้นนับเป็น 0 (เดิม parseFloat ตัด "100abc" เป็น 100 แบบเงียบๆ · Codex v074 r3 #3) */
 const num=v=>{ if(typeof v==='number') return isFinite(v)?v:0; const p=parseAmt(v); return p.ok&&p.v!==''?p.v:0; };
-let BILL={},DEP={},USE={},CNUSE={};
-function indexAcc(){BILL={};DEP={};USE={};CNUSE={};
+let BILL={},DEP={},USE={},CNUSE={},RAL={},RAUSED={}; /* 26 ธ.ค.69 RAL = ใบมัดจำที่ ACC ออกแทนคืนเงินตามใบลดหนี้ {ra:{cn,bill}} · RAUSED = มัดจำที่หักบิลแล้ว */
+function indexAcc(){BILL={};DEP={};USE={};CNUSE={};RAL={};RAUSED={};
+  (DATA.ralinks||[]).forEach(l=>{ if(l&&l.ra&&!l.refunded) RAL[l.ra]={cn:l.cn||'',bill:l.bill||''}; }); (DATA.uses||[]).forEach(u=>{ if(u&&u[0]&&u[1]) RAUSED[u[0]]=(RAUSED[u[0]]||0)+(+u[2]||0); });
   DATA.bills.forEach(b=>BILL[b[0]]={no:b[0],date:b[1],code:b[2],name:b[3],total:+b[4]});
   DATA.deps.forEach(x=>DEP[x[0]]={no:x[0],date:x[1],code:x[2],name:x[3],total:+x[4],method:x[5]});
   DATA.uses.forEach(u=>(USE[u[1]]=USE[u[1]]||[]).push({ra:u[0],amt:+u[2]}));
@@ -376,9 +377,10 @@ async function ensureSession(){
 }
 function setChip(id,cls,txt){const el=document.getElementById(id);if(!el)return;el.className='chip '+cls;el.textContent=txt;}
 async function fetchAcc(date,extra){
-  const r=await sb.rpc("rev_cashier_form_acc",{p_date:date,p_extra:extra||[]});
+  /* คู่ใบลดหนี้ → ใบมัดจำของวัน: อ่านไม่ได้ = ไม่รู้ที่มา (ยังตรวจ "หักบิลแล้วหรือยัง" ได้) ไม่ทำให้หน้าโหลดพัง */
+  const [r,lk]=await Promise.all([sb.rpc("rev_cashier_form_acc",{p_date:date,p_extra:extra||[]}),Promise.resolve(sb.rpc("rev_cn_ra_links",{p_date:date,p_cns:null})).then(x=>x,()=>null)]);
   if(r.error) throw r.error; const d=r.data||{};
-  return {date,synced_at:d.synced_at||null,bills:d.bills||[],deps:d.deps||[],uses:d.uses||[],cns:d.cns||[],cns_self:d.cns_self||[],_asked:(extra||[]).slice()};
+  return {date,synced_at:d.synced_at||null,bills:d.bills||[],deps:d.deps||[],uses:d.uses||[],cns:d.cns||[],cns_self:d.cns_self||[],ralinks:(lk&&!lk.error&&Array.isArray(lk.data))?lk.data:[],_asked:(extra||[]).slice()};
 }
 function setAcc(d){ DATA=d; indexAcc(); }
 /* ส่งเลขอ้างอิงทั้งหมดในฟอร์มทุกครั้ง (รวม RA ของเงินสดปลีก) — ถ้าส่งเฉพาะที่ยังไม่มี ผลรอบใหม่จะแทนที่ map ทำให้บิลเก่าที่เคยโหลดหลุด */
@@ -1510,19 +1512,25 @@ function compute(){
     });
   });
   // RA checks
+  const raDep={}; exRows('refund').forEach(x=>{ if(x.dp&&x.ra) raDep[x.ra]=x; }); /* 16 พ.ย.69: RA ที่ออกเพราะเก็บเงินคืนเป็นมัดจำ — เงินมาจากบิลแล้ว ไม่ใช่เงินรับใหม่ */
+  const raHow=ra=>{ const l=RAL[ra]; return 'ลบแถวนี้ แล้วลงแท็บคืนเงิน: '+(l&&l.bill?`บิล ${l.bill} · `:'')+(l&&l.cn?`ใบลดหนี้ ${l.cn} · `:'')+`ติ๊ก "เก็บเป็นมัดจำ" ใส่ ${ra} · บิลของวันนี้ให้ลงยอดรับเต็มที่ลูกค้าจ่ายจริง`; };
   Object.entries(raSeen).forEach(([ra,list])=>{
     const d=DEP[ra];const got=list.reduce((s,x)=>s+x.amt,0);
     const mark=(lv,st)=>list.forEach(x=>{const o=R.rowInfo[x.key+':'+x.i]||{};o.lv=lv;o.st=st;R.rowInfo[x.key+':'+x.i]=o;bump(x.tab,lv)});
     if(!ACC_OK){mark('info','มัดจำ');return}
     if(!d){mark('bad','ไม่พบ RA');R.issues.push({lv:'bad',t:`${ra} ไม่พบใบรับมัดจำนี้ใน ACC`,tab:list[0].tab});return}
-    if(d.date!==today){mark('warn',`RA ${dmy(d.date)}`);R.issues.push({lv:'warn',t:`${ra} ออกวันที่ ${dmy(d.date)} ไม่ใช่วันนี้`,tab:list[0].tab});return}
+    /* 26 ธ.ค.69 คุณหลิง: แถว RA ในรายการรับเงิน = มัดจำที่ใช้หักบิลแล้วเท่านั้น · มัดจำจากการคืนเงินที่ยังไม่ใช้ ต้องอยู่แท็บคืนเงิน */
+    const left=got-(RAUSED[ra]||0), un=!RAUSED[ra]||left>1; if(un&&(RAL[ra]||raDep[ra])){mark('bad','ลงผิดช่อง');R.issues.push({lv:'bad',t:`${ra} ${fmt(got)} ลงผิดช่อง — เป็นเงินรอคืนลูกค้า (เก็บเป็นมัดจำ) ยังไม่ได้ใช้หักบิล`,d:raDep[ra]?'ลงแท็บคืนเงินไว้แล้ว ลบแถวนี้ออกจากรายการรับเงิน':raHow(ra),tab:list[0].tab});return}
+    if(un) R.issues.push({lv:'warn',t:RAUSED[ra]?`${ra} ลงไว้ ${fmt(got)} แต่ใน ACC หักบิลไปแค่ ${fmt(RAUSED[ra])}`:`${ra} ${fmt(got)} ใน ACC ยังไม่มีบิลไหนหักมัดจำใบนี้`,d:'ถ้าเป็นเงินคืนที่ลูกค้าฝากไว้ ให้ย้ายไปแท็บคืนเงิน แล้วติ๊ก "เก็บเป็นมัดจำ"',tab:list[0].tab}); /* บอกก่อนเสมอ แม้ RA ออกคนละวัน/ยอดไม่ตรง */
+    if(d.date!==today){mark('warn',un?'ยังไม่หักบิล':`RA ${dmy(d.date)}`);R.issues.push({lv:'warn',t:`${ra} ออกวันที่ ${dmy(d.date)} ไม่ใช่วันนี้`,tab:list[0].tab});return}
     if(Math.abs(got-d.total)>0.009){mark('bad',`ACC ${fmt(d.total)}`);list.forEach(x=>{const o=R.rowInfo[x.key+':'+x.i];if(o)o.sum=true});R.issues.push({lv:'bad',sum:true,t:`${ra} ลง ${fmt(got)} แต่ใบรับมัดจำ ${fmt(d.total)}`,tab:list[0].tab});return}
     const wantCash=/สด/.test(d.method);const isCash=list.every(x=>x.ch==='cash');
     if(wantCash!==isCash){mark('warn','ช่องทางไม่ตรง');R.issues.push({lv:'warn',t:`${ra} ใน ACC รับเป็น "${d.method}" แต่ลงในกล่อง${isCash?'เงินสด':'โอน'}`,tab:list[0].tab});return}
-    mark('ok','มัดจำ ✓');
+    if(un){mark('warn','ยังไม่หักบิล');return}
+    mark('ok','มัดจำ ใช้แล้ว ✓');
   });
-  const raDep={}; exRows('refund').forEach(x=>{ if(x.dp&&x.ra) raDep[x.ra]=x; }); /* 16 พ.ย.69: RA ที่ออกเพราะเก็บเงินคืนเป็นมัดจำ — เงินมาจากบิลแล้ว ไม่ใช่เงินรับใหม่ */
   if(ACC_OK)Object.values(DEP).forEach(d=>{if(d.date===today&&raDep[d.no]&&!raSeen[d.no]){R.issues.push({lv:'ok',t:`ใบรับมัดจำ ${d.no} (${shortName(d.name)} ${fmt(d.total)}) = เก็บเงินคืนของบิล ${raDep[d.no].bill} เป็นมัดจำ`,tab:'ex'});return}
+    if(d.date===today&&!raSeen[d.no]&&RAL[d.no]&&!RAUSED[d.no]){R.issues.push({lv:'bad',t:`ใบรับมัดจำ ${d.no} (${shortName(d.name)} ${fmt(d.total)}) เป็นเงินคืนที่ลูกค้าเก็บไว้ — ยังไม่ได้ลงแท็บคืนเงิน`,d:raHow(d.no).replace('ลบแถวนี้ แล้วลง','ลง'),tab:'ex'});return}
     if(d.date===today&&!raSeen[d.no]){R.issues.push({lv:'bad',t:`ใบรับมัดจำ ${d.no} (${shortName(d.name)} ${fmt(d.total)} ${d.method}) ยังไม่ได้ลงรับเงิน`,d:'ใส่ยอดพร้อมเลข RA ในกล่องเงินสดหรือโอน'})}});
   // today's bills
   const tb=!ACC_OK?[]:Object.values(BILL).filter(b=>b.date===today).sort((a,b)=>a.no<b.no?-1:1);

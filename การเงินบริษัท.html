@@ -147,7 +147,7 @@ td.wdc select{max-width:210px}
 <main id="app" class="hide">
 <header>
   <h1>💼 การเงินบริษัท</h1>
-  <div class="sub">กิจมั่งมีโฮม · รายรับ–รายจ่าย–กระแสเงินสด–กำไรขั้นต้น <span style="opacity:.6">· v4.14 (การ์ดกู้ UOB โชว์วันครบกำหนด · โอนคืนลูกค้าไม่นับเป็นรายจ่าย · เงินสดล้วน · ต้นทุนจาก ACC-BILLING · กระทบยอดใบสำคัญจ่ายรวมเงินเบิกสด · จับคู่โอนยอมต่าง ≤2 บาท)</span></div>
+  <div class="sub">กิจมั่งมีโฮม <span style="opacity:.6">· v4.15</span></div><!-- v4.15 26ธ.ค.69 กำไรขั้นต้นใช้ราคาซื้อล่าสุด (sales_view_get) · v4.14 การ์ดกู้ UOB โชว์วันครบกำหนด · โอนคืนลูกค้าไม่นับเป็นรายจ่าย · กระทบยอดใบสำคัญจ่ายรวมเงินเบิกสด · จับคู่โอนยอมต่าง 2 บาท -->
 </header>
 <div class="wrap">
   <nav class="topnav">
@@ -504,13 +504,36 @@ const gTo=()=>document.getElementById("to").value;
 
 /* ================= ข้อมูล ================= */
 let STATE={daily:[],audit:[],exp:[],petty:[],vouchers:[],vouchersAll:[],trips:[],payMatch:{},payCards:[],advances:[],uobLoans:[],cashAdv:[]};
+const GP_FROM="2026-06";
+const bkkToday=()=>new Date(Date.now()+7*3600e3).toISOString().slice(0,10);
+const monEnd=m=>m+"-"+pad2(new Date(+m.slice(0,4),+m.slice(5,7),0).getDate());
+/* คืน {เดือน:{gp,base,cost,unknown,est,acc,upk,net,to}} · เลือกไม่เต็มเดือน = {part:true} · โหลดไม่ได้ = {err:true} (ห้ามถอยไปใช้ทุนเฉลี่ยเงียบ ๆ) */
+async function loadGP(from,to){
+  const today=bkkToday(), out={}, ms=[]; let m=from.slice(0,7)<GP_FROM?GP_FROM:from.slice(0,7); const last=(to<today?to:today).slice(0,7);
+  while(m<=last){ ms.push(m); const y=+m.slice(0,4),k=+m.slice(5,7); m=k===12?(y+1)+"-01":y+"-"+pad2(k+1); }
+  await Promise.all(ms.map(async function(m){
+    const end=monEnd(m)<today?monEnd(m):today;
+    if(from>m+"-01"||to<(monEnd(m)<today?monEnd(m):dShift(today,-1))){ out[m]={part:true}; return; }
+    try{
+      const q=await sb.rpc("sales_view_get",{p_date:end}), d=q&&!q.error&&q.data;
+      if(!d||d.empty||!d.mon){ out[m]={err:true}; return; }
+      if(d.mon.from.slice(0,7)!==m||!d.gp){ out[m]={none:true,wait:m===today.slice(0,7)}; return; }   /* ต้นเดือนที่ยังไม่มีบิลของวันที่จบแล้ว */
+      if(d.gp.net==null||d.gp.u==null||d.gp.s==null||d.gp.k==null||!d.gp.to){ out[m]={err:true}; return; }
+      const g=d.gp, base=num(g.net)-num(g.u), acc=num(g.s)>0?1-num(g.u)/num(g.s):0;
+      out[m]=acc<0.5||base<=0?{none:true}:{gp:base-num(g.k),base:base,cost:num(g.k),unknown:num(g.u),est:num(g.s)>0?num(g.e)/num(g.s):0,acc:acc,upk:num(d.mon.upk),net:num(g.net),to:g.to};
+    }catch(e){ out[m]={err:true}; }
+  }));
+  return out;
+}
+let _loadSeq=0;   /* กดโหลดซ้อนกัน = ใช้ผลของรอบล่าสุดเท่านั้น ไม่ให้ข้อมูลคนละช่วงปนกัน */
 async function reloadAll(){
   if(!sb) return;
+  const seq=++_loadSeq;
   const from=gFrom(), to=gTo(); const msg=document.getElementById("loadmsg"); msg.textContent="กำลังโหลด…";
   try{
     const [d,a,e,pc,pv,tp,adv,uob,mc,ded,dty,emp,ign,tack]=await Promise.all([
       sb.from("rev_daily").select("*").gte("date",from).lte("date",to).order("date"),
-      sb.from("rev_audit").select("date,machine_net,status").gte("date",from).lte("date",to).order("date"),
+      sb.from("rev_audit").select("date,machine_net,status,cor:detail->correction").gte("date",from).lte("date",to).order("date"),
       (ROLE==="owner" ? sb.from("rev_expenses").select("*").gte("exp_date",from).lte("exp_date",to).order("exp_date") : Promise.resolve({data:[]})),
       (ROLE==="owner" ? sb.from("petty_cash_transactions").select("id,tx_date,tx_type,acc_code,description,amount,is_return,by_name").gte("tx_date",from).lte("tx_date",to) : Promise.resolve({data:[]})),
       /* 🛡️ กรองที่ query: ใบสำคัญจ่ายเฉพาะรอบๆ ช่วงที่ดู (±45 วัน ครอบใบสิ้นเดือนที่การ์ดค่าเที่ยวต้องใช้) */
@@ -531,7 +554,15 @@ async function reloadAll(){
       /* ✓ แถวการ์ดตรวจค่าเที่ยวที่ปิดเคสแล้ว */
       (ROLE==="owner" ? sb.from("rev_trip_check_ack").select("*") : Promise.resolve({data:[]}))
     ]);
+    if(seq!==_loadSeq) return;
     if(d.error||a.error||e.error){ msg.textContent="โหลดไม่สำเร็จ: "+((d.error||a.error||e.error).message); return; }
+    /* 26 ก.ย.69 — วันขายจริง + ต้นทุนเฉลี่ยรายเดือนจาก ACC-BILLING (ตัวดึง 26a ขึ้นไป) · นับถึงเมื่อวาน (วันนี้ยังไม่ปิดร้าน) */
+    let _accg={}; if(ROLE==="owner") try{ const _y=dShift(bkkToday(),-1); const _g=await sb.rpc("acc_monthly_gross",{p_from:from,p_to:(to<_y?to:_y)}); if(_g&&!_g.error&&_g.data) _accg=_g.data; }catch(_eG){}
+    /* 26 ธ.ค.69 — กำไรขั้นต้นรายเดือนจาก sales_view_get (ตัวเดียวกับหน้า "ดูยอดขาย") = ทุนจากราคาซื้อล่าสุด · คิดเต็มเดือนเท่านั้น */
+    const _gp=ROLE==="owner"?await loadGP(from,to):{};
+    if(seq!==_loadSeq) return;
+    /* โหลดครบแล้วค่อยเขียน STATE ทีเดียว ข้อมูลทุกตัวจึงเป็นช่วงเดียวกัน */
+    STATE.accg=_accg; STATE.gp=_gp;
     STATE.daily=d.data||[]; STATE.audit=a.data||[];
     /* เงินสดย่อย: ใบเสร็จรายจ่ายจริงเท่านั้น (ตัดเงินสำรอง 1111-30 / เงินคืน 1111-10) */
     PC_UNMAPPED.clear();
@@ -547,8 +578,6 @@ async function reloadAll(){
     STATE.advances=(adv&&!adv.error?(adv.data||[]):[]);
     STATE.uobLoans=(uob&&!uob.error?(uob.data||[]):[]);
     STATE.mcogs={}; (mc&&!mc.error?(mc.data||[]):[]).forEach(function(r){ STATE.mcogs[r.month]=r; });
-    /* 26 ก.ย.69 — วันขายจริง + ต้นทุนเฉลี่ยรายเดือนจาก ACC-BILLING (ตัวดึง 26a ขึ้นไป) · นับถึงเมื่อวาน (วันนี้ยังไม่ปิดร้าน) */
-    STATE.accg={}; try{ const _y=dShift(new Date().toISOString().slice(0,10),-1); const _g=await sb.rpc("acc_monthly_gross",{p_from:from,p_to:(to<_y?to:_y)}); if(_g&&!_g.error&&_g.data) STATE.accg=_g.data; }catch(_eG){}
     STATE.bellIgnore=(ign&&!ign.error?(ign.data||[]):[]);
     STATE.tripAck=(tack&&!tack.error?(tack.data||[]):[]);
     /* 💵 เงินเบิกสด: กรองเฉพาะชนิด "เบิกเงินสด" แล้วแปะชื่อเล่นไว้โชว์ในการ์ดกระทบยอด */
@@ -559,8 +588,9 @@ async function reloadAll(){
       .map(function(x){ return {date:x.deduct_date, amt:num(x.amount), nick:EN[x.employee_id]||"—", cycle:x.deduct_cycle}; });
     msg.textContent="ช่วง "+beDate(from)+" – "+beDate(to)+" · โหลดแล้ว";
     await loadPayeeMap(); await loadDbCats();
+    if(seq!==_loadSeq) return;
     renderAll();
-  }catch(err){ msg.textContent="ผิดพลาด: "+err.message; }
+  }catch(err){ if(seq===_loadSeq) msg.textContent="ผิดพลาด: "+err.message; }
 }
 function renderAll(){ renderIncome(); renderExpense(); renderMonthly(); renderCash(); renderGross(); }
 
@@ -1594,11 +1624,12 @@ async function saveAcc(){
 let chartMon=null;
 let MON_MODE="baht";   /* "baht" | "pct" — โหมดแสดงผลตารางรายจ่ายรายเดือน */
 window.setMonMode=function(m){ MON_MODE=m; renderMonthly(); };
+const FRAME_LAB="ค่าช่างทำวงกบ";
 function renderMonthly(){
   const el=document.getElementById("p_monthly");
-  const EX=STATE.exp.filter(x=>x.source!=="shopee_income"&&x.source!=="settlement"&&x.source!=="acc_billing"&&x.source!=="uob_manual"&&!isRefundCust(x));
+  const EX=STATE.exp.filter(x=>x.source!=="shopee_income"&&x.source!=="settlement"&&x.source!=="acc_billing"&&x.source!=="uob_manual"&&!isRefundCust(x)).map(x=>pcCode(x.acc_code)==="5211-20"?Object.assign({},x,{category:FRAME_LAB}):x);
   const refundTotM=STATE.exp.filter(x=>x.source!=="shopee_income"&&x.source!=="settlement"&&x.source!=="acc_billing"&&x.source!=="uob_manual"&&isRefundCust(x)).reduce((s,x)=>s+num(x.amount),0);
-  const months=[...new Set(EX.map(x=>monthKey(x.exp_date)))].sort();
+  const months=[...new Set([...EX.map(x=>monthKey(x.exp_date)),...Object.keys(STATE.gp||{}).filter(m=>STATE.gp[m].gp!=null||STATE.gp[m].err)])].sort();
   const cats=[...new Set(EX.map(x=>x.category))];
   const grid={}; months.forEach(m=>{grid[m]={};cats.forEach(c=>grid[m][c]=0);});
   EX.forEach(x=>{ const m=monthKey(x.exp_date); if(grid[m]) grid[m][x.category]=(grid[m][x.category]||0)+num(x.amount); });
@@ -1618,7 +1649,7 @@ function renderMonthly(){
   let head=`<tr><th>หมวด</th>`+months.map(m=>`<th class="n">${beMonth(m)}</th>`).join("")+`<th class="n">รวม</th></tr>`;
   let salesRow=`<tr style="background:#f0fdf4"><td><b>ยอดขาย (ฐานคิด %)</b></td>`+months.map(m=>`<td class="n" style="color:#15803d;font-weight:600">${sales[m]?TH0(sales[m]):"—"}</td>`).join("")+`<td class="n" style="color:#15803d;font-weight:700">${TH0(salesTot)}</td></tr>`;
   /* ---- จัดกลุ่มหมวด: ต้นทุน/ซื้อของ vs ค่าใช้จ่ายดำเนินงาน — ให้เห็นว่าแถวไหนไปรวมกับสรุปตัวไหน ---- */
-  const isCostCat=c=>c==="ค่าซื้อสินค้า";
+  const isCostCat=c=>c==="ค่าซื้อสินค้า"||c===FRAME_LAB;
   /* คืนเงินต้นเงินกู้ไม่ใช่ค่าใช้จ่าย — ยังนับให้เหมือนเดิม แต่ติดธงเตือนให้ไปแก้ (ไม่ซ่อนเงียบ) */
   const isFlagCat=c=>/^เงินกู้/.test(c);
   const catRow=(c,bar)=>`<tr><td style="border-left:4px solid ${bar};padding-left:8px">${esc(c)}`+
@@ -1633,32 +1664,39 @@ function renderMonthly(){
     + grpHead("🔴 ค่าใช้จ่ายดำเนินงาน — รวมเป็นแถว “ค่าใช้จ่ายดำเนินงาน” ด้านล่าง","#fef2f2","#b91c1c")
     + opexCats.map(c=>catRow(c,"#f87171")).join("");
   /* ---- แถวสรุปกำไร: ต้นทุนขาย (จาก rev_monthly_cogs) · กำไรขั้นต้น · ค่าใช้จ่ายดำเนินงาน · กำไรก่อนภาษี ---- */
-  const MCg=STATE.mcogs||{};
-  const cogsOfM=m=>{ const g=(STATE.accg||{})[m]; if(g&&g.cogs!=null) return num(g.cogs); const r=MCg[m]; return (r&&r.cogs!=null&&r.cogs!=="")?num(r.cogs):null; }; /* ต้นทุนเฉลี่ยจากระบบมาก่อน (26 ก.ย.69) */
-  const buyOf=m=>grid[m]&&grid[m]["ค่าซื้อสินค้า"]?grid[m]["ค่าซื้อสินค้า"]:0;
+  const GPm=m=>{ const g=(STATE.gp||{})[m]; return g&&g.gp!=null?g:null; };
+  const cogsOfM=m=>{ const g=GPm(m); return g?g.cost:null; };
+  const buyOf=m=>grid[m]?(grid[m]["ค่าซื้อสินค้า"]||0)+(grid[m][FRAME_LAB]||0):0;
   const cogsTot=months.reduce((s2,m)=>s2+(cogsOfM(m)||0),0);
   const haveCogs=months.filter(m=>cogsOfM(m)!=null);
-  const gpOf=m=>{ const c=cogsOfM(m); return c==null?null:sales[m]-c; };
+  const gpOf=m=>{ const g=GPm(m); return g?g.gp:null; };
   const opexOf=m=>monTot[m]-buyOf(m);
+  /* กำไรก่อนภาษี: เดือนที่ยังไม่จบ กำไรขั้นต้นนับถึงเมื่อวาน จึงหักค่าใช้จ่ายถึงวันเดียวกัน */
+  const opexPf=m=>{ const g=GPm(m); return g?EX.filter(x=>monthKey(x.exp_date)===m&&String(x.exp_date).slice(0,10)<=g.to&&!isCostCat(x.category)).reduce((s2,x)=>s2+num(x.amount),0):0; };
+  const cutM=haveCogs.filter(m=>GPm(m).to<monEnd(m)), errM=months.filter(m=>((STATE.gp||{})[m]||{}).err);
+  const gpNote=(errM.length?`<div class="note" style="background:#fef2f2;border-color:#fca5a5">⚠️ โหลดกำไรไม่สำเร็จ: <b>${errM.map(beMonth).join(" · ")}</b> ช่องรวมของต้นทุนและกำไรไม่รวมเดือนนี้ กดโหลดข้อมูลอีกครั้ง</div>`:"")+
+    cutM.map(m=>`<div class="note">${beMonth(m)}: ต้นทุนขาย กำไรขั้นต้น และกำไรก่อนภาษี นับถึง ${beDate(GPm(m).to)} · ค่าใช้จ่ายหลังวันนั้นยังไม่หักในกำไรก่อนภาษี</div>`).join("");
   const opexTot=months.reduce((s2,m)=>s2+opexOf(m),0);
-  const gpTot=haveCogs.length?haveCogs.reduce((s2,m)=>s2+(sales[m]-cogsOfM(m)),0):null;
-  const salesWithCogs=haveCogs.reduce((s2,m)=>s2+sales[m],0);
+  const gpTot=haveCogs.length?haveCogs.reduce((s2,m)=>s2+gpOf(m),0):null;
+  /* ฐาน % ของแถวทุน/กำไร = ยอดขายที่รู้ทุน (เหมือนหน้าดูยอดขาย) */
+  const baseOf=m=>{ const g=GPm(m); return g?g.base:0; };
+  const salesWithCogs=haveCogs.reduce((s2,m)=>s2+baseOf(m),0);
   /* แถวสรุป: v=null → "—" (ยังไม่กรอกต้นทุนขาย) */
   const sumCell=(v,base,col)=>{
     if(v==null) return `<td class="n muted">—</td>`;
     const txt=MON_MODE==="pct"?pct(v,base):TH0(v);
     return `<td class="n" style="color:${col};font-weight:600">${txt}</td>`;
   };
-  const sumRow=(label,fn,totVal,totBase,col,bg)=>`<tr style="background:${bg}"><td><b>${label}</b></td>`+
-      months.map(m=>sumCell(fn(m),sales[m],col)).join("")+
+  const sumRow=(label,fn,totVal,totBase,col,bg,bf)=>`<tr style="background:${bg}"><td><b>${label}</b></td>`+
+      months.map(m=>sumCell(fn(m),bf?bf(m):sales[m],col)).join("")+
       sumCell(totVal,totBase,col)+`</tr>`;
 
   let foot=`<tr class="tot"><td>รวมค่าใช้จ่ายทั้งหมด</td>`+months.map(m=>`<td class="n">${cell(monTot[m],sales[m])}</td>`).join("")+`<td class="n">${cell(grand,salesTot)}</td></tr>`
-    + sumRow("ต้นทุนขาย (จาก ACC-BILLING)", cogsOfM, (haveCogs.length?cogsTot:null), salesWithCogs, "#b45309", "#fffbeb")
-    + sumRow("กำไรขั้นต้น", gpOf, gpTot, salesWithCogs, "#15803d", "#f0fdf4")
-    + sumRow("ค่าใช้จ่ายดำเนินงาน (ไม่รวมค่าซื้อ)", opexOf, opexTot, salesTot, "#b91c1c", "#fef2f2")
-    + sumRow("กำไรก่อนภาษี (ประมาณ)", m=>{ const g=gpOf(m); return g==null?null:g-opexOf(m); },
-        (gpTot==null?null:gpTot-haveCogs.reduce((s2,m)=>s2+opexOf(m),0)), salesWithCogs, "#1d4ed8", "#eff6ff");
+    + sumRow("ต้นทุนขาย (ราคาซื้อล่าสุด)", cogsOfM, (haveCogs.length?cogsTot:null), salesWithCogs, "#b45309", "#fffbeb", baseOf)
+    + sumRow("กำไรขั้นต้น", gpOf, gpTot, salesWithCogs, "#15803d", "#f0fdf4", baseOf)
+    + sumRow("ค่าใช้จ่ายดำเนินงาน (ไม่รวมค่าซื้อและช่างวงกบ)", opexOf, opexTot, salesTot, "#b91c1c", "#fef2f2")
+    + sumRow("กำไรก่อนภาษี (ประมาณ)", m=>{ const g=gpOf(m); return g==null?null:g-opexPf(m); },
+        (gpTot==null?null:gpTot-haveCogs.reduce((s2,m)=>s2+opexPf(m),0)), salesWithCogs, "#1d4ed8", "#eff6ff", baseOf);
 
   const btn=(m,label)=>`<button class="btn sm ${MON_MODE===m?'blu':'gray'}" onclick="setMonMode('${m}')">${label}</button>`;
 
@@ -1671,7 +1709,8 @@ function renderMonthly(){
     </div>
     ${refundTotM?`<div class="note" style="background:#f1f5f9;border-color:#cbd5e1">↩️ <b>โอนเงินคืนลูกค้า ${TH(refundTotM)} บาท ไม่นับในตารางนี้</b> — ยอดขายจากเครื่องหักใบลดหนี้ไปแล้ว ถ้านับเป็นรายจ่ายอีกจะหักซ้ำ (ดูรายการได้ที่แท็บรายจ่าย)</div>`:""}
     <div class="note">ฐานคิด % = <b>ยอดขายที่ “ตรวจแล้ว” + ยอดขาย Shopee</b> (เกณฑ์เดียวกับแท็บกระแสเงินสด) · เดือนที่ยังตรวจไม่ครบ ยอดขายจะต่ำกว่าจริง → % จะสูงเกินจริง</div>
-    <div class="note" style="background:#eff6ff;border-color:#93c5fd">📊 <b>แถวสรุปท้ายตาราง</b> · <b>ค่าซื้อสินค้า</b> ในตาราง = เงินสดที่จ่ายซื้อของเดือนนั้น <u>ไม่ใช่</u> ต้นทุนของที่ขายไป → เอาไปคิดกำไรไม่ได้ · <b>ต้นทุนขาย</b> ใช้ตัวที่กรอกจากรายงาน ACC-BILLING (แท็บกำไรขั้นต้น) เดือนไหนยังไม่กรอกจะขึ้น “—” · <b>กำไรก่อนภาษี (ประมาณ)</b> = กำไรขั้นต้น − ค่าใช้จ่ายดำเนินงาน (ยังไม่รวมภาษี/ค่าเสื่อม)</div>
+    <div class="note" style="background:#eff6ff;border-color:#93c5fd">📊 <b>แถวสรุปท้ายตาราง</b> · <b>ค่าซื้อสินค้า</b> ในตาราง = เงินสดที่จ่ายซื้อของเดือนนั้น <u>ไม่ใช่</u> ต้นทุนของที่ขายไป → เอาไปคิดกำไรไม่ได้ · <b>ต้นทุนขาย / กำไรขั้นต้น</b> = ตัวเดียวกับหน้าดูยอดขาย คิดจากราคาซื้อล่าสุด เฉพาะยอดขายที่รู้ทุน (ดูแท็บกำไรขั้นต้น) เดือนที่เลือกไม่เต็มเดือนจะขึ้น “—” · <b>กำไรก่อนภาษี (ประมาณ)</b> = กำไรขั้นต้น − ค่าใช้จ่ายดำเนินงาน (ยังไม่รวมภาษี/ค่าเสื่อม) · <b>ค่าช่างทำวงกบ</b> รวมอยู่ในทุนวงกบแล้ว จึงไม่หักซ้ำ</div>
+    ${gpNote}
     ${months.length?`<div class="scroll"><table><thead>${head}</thead><tbody>${salesRow}${body}</tbody><tfoot>${foot}</tfoot></table></div>
     <canvas id="cMon" style="margin-top:12px"></canvas>`:`<div class="muted">ยังไม่มีรายจ่ายในช่วงนี้</div>`}
   </div>`;
@@ -1726,7 +1765,7 @@ let chartGross=null;
 function renderGross(){
   const el=document.getElementById("p_gross");
   const GROSS_FROM="2026-06"; /* เจ้าของขอ 26 ก.ย.69: เริ่มแสดงตั้งแต่ มิ.ย. 2569 (ก่อนหน้านั้นยังไม่มียอดตรวจ) */
-  const months=[...new Set([...STATE.audit.map(a=>monthKey(a.date)),...STATE.exp.map(x=>monthKey(x.exp_date))])].filter(m=>m>=GROSS_FROM).sort();
+  const months=[...new Set([...STATE.audit.map(a=>monthKey(a.date)),...STATE.exp.map(x=>monthKey(x.exp_date)),...Object.keys(STATE.gp||{}).filter(m=>STATE.gp[m].gp!=null||STATE.gp[m].err)])].filter(m=>m>=GROSS_FROM).sort();
   const rev={},buy={},aud={},hol={},rngD={};
   months.forEach(m=>{rev[m]=0;buy[m]=0;aud[m]=0;hol[m]=0;rngD[m]=0;});
   STATE.audit.filter(a=>a.status==="ตรวจแล้ว").forEach(a=>{ const m=monthKey(a.date); if(rev[m]!=null){ rev[m]+=num(a.machine_net); aud[m]++; } });
@@ -1745,100 +1784,43 @@ function renderGross(){
     rngD[m]=a>b?0:Math.round((new Date(b)-new Date(a))/86400000)+1;
   });
 
-  /* ต้นทุนขาย = ตัวเลขที่กรอกจากรายงาน ACC-BILLING รายเดือน (ตาราง rev_monthly_cogs) — หน้านี้ไม่คิดเอง */
-  const MC=STATE.mcogs||{};
-  const AG=STATE.accg||{};
-  const autoCogs=m=>{ const g=AG[m]; return (g&&g.cogs!=null)?num(g.cogs):null; };
-  const manCogs=m=>{ const r=MC[m]; return (r&&r.cogs!=null&&r.cogs!=="")?num(r.cogs):null; };
-  /* ต้นทุนเฉลี่ยจากระบบมาก่อน · ไม่มีค่อยใช้ที่กรอกจากรายงาน */
-  const cogsOf=m=>{ const a=autoCogs(m); return a!=null?a:manCogs(m); };
+  const AG=STATE.accg||{}, GP=STATE.gp||{}, MC=STATE.mcogs||{};
   /* ครบไหม = ตรวจแล้ว ≥ วันที่มีบิลขายจริง (วันปิดร้านไม่ต้องกดวันหยุด) */
   const isPart=m=>{ const g=AG[m]; return (g&&g.sales_days!=null) ? (aud[m] < g.sales_days) : ((aud[m]+hol[m])<rngD[m]); };
-
-  const incomplete=months.filter(isPart);
-  let warn="";
-  if(incomplete.length){
-    warn=`<div class="note" style="background:#fef2f2;border-color:#fca5a5">⚠️ <b>ข้อมูลยอดขายยังไม่ครบ</b> — `+
-      incomplete.map(m=>`${beMonth(m)}: ตรวจแล้ว ${aud[m]} วัน จากวันที่มีขาย ${(AG[m]&&AG[m].sales_days!=null)?AG[m].sales_days:rngD[m]} วัน`).join(" · ")+
-      `<br>ยอดขายที่เห็นจึงต่ำกว่าจริง อย่าเพิ่งใช้ตัดสินใจ</div>`;
-  }
-  const missing=months.filter(m=>cogsOf(m)==null&&rev[m]>0);
-  const basisNote=`<div class="note" style="background:#eff6ff;border-color:#93c5fd">📈 <b>กำไรขั้นต้น = ยอดขาย POS − ต้นทุนขาย</b> · ต้นทุนขาย <b>กรอกจากรายงาน ACC-BILLING</b> เดือนละ 1 ตัว (ช่องแก้ไขในคอลัมน์ “ต้นทุนขาย”) — หน้านี้ไม่คิดต้นทุนเอง<br>📌 <b>ที่มาของตัวเลข:</b> ระบบขาย ACC-BILLING → รายงานต่างๆ → “กำไรขั้นต้น (ประจำเดือน)” · ⚠️ กด “คำนวนต้นทุนใหม่” ก่อนทุกครั้ง · เลือกฐาน <b>ต้นทุนเฉลี่ย</b> · ใช้คอลัมน์ “จำนวนเงินซื้อ”${missing.length?`<br>⏳ ยังไม่กรอกต้นทุนขาย: <b>${missing.map(beMonth).join(" · ")}</b>`:""}</div>`;
-
-  const MC_HINT="ที่มา: ระบบขาย ACC-BILLING → รายงานต่างๆ → “กำไรขั้นต้น (ประจำเดือน)” · กด “คำนวนต้นทุนใหม่” ก่อนทุกครั้ง · เลือกฐาน “ต้นทุนเฉลี่ย” · ใช้คอลัมน์ “จำนวนเงินซื้อ”";
-  const mcNoteHtml=m=>{
-    const r=MC[m]; if(!r||(!r.note&&!r.updated_at)) return "";
-    const full=String(r.note||"")+(r.updated_by?" · โดย "+r.updated_by:"");
-    const shortN=String(r.note||""); const cut=shortN.length>30?shortN.slice(0,30)+"…":shortN;
-    const parts=[]; if(r.updated_at) parts.push("กรอก "+beDate(r.updated_at)); if(cut) parts.push(esc(cut));
-    return `<div class="muted" style="font-size:11px;line-height:1.35;margin-top:3px;max-width:200px;white-space:normal;text-align:right;cursor:help" title="${esc(full)}">📌 ${parts.join(" · ")}</div>`;
-  };
-  let body=months.map(m=>{
-    const cg=cogsOf(m);
-    const gp=cg==null?null:rev[m]-cg, mg=(gp==null||rev[m]<=0)?null:(gp/rev[m]*100);
-    const part=isPart(m);
-    return `<tr><td>${beMonth(m)} ${part?'<span class="chip" style="background:#dc2626;color:#fff">ข้อมูลไม่ครบ</span>':''}</td>
-      <td class="n pos">${TH0(rev[m])}</td>
-      <td class="n" style="color:#a16207">${buy[m]>0?TH0(buy[m]):"—"}</td>
-      <td class="n">${autoCogs(m)!=null
-        ? `<b>${TH0(autoCogs(m))}</b><div class="muted" style="font-size:11px;line-height:1.35;margin-top:3px;white-space:normal;text-align:right">🤖 ต้นทุนเฉลี่ยจากระบบ${(AG[m].nocost_amt>0)?` · ไม่มีต้นทุน ${AG[m].nocost_lines} บรรทัด ขาย ${TH0(AG[m].nocost_amt)}`:''}${manCogs(m)!=null?` · รายงานที่กรอก ${TH0(manCogs(m))}`:''}</div>`
-        : `<input type="number" step="0.01" min="0" id="mc_${m}" value="${cg==null?'':cg}" placeholder="กรอก" title="${esc(MC_HINT)}" onchange="saveMonthlyCogs('${m}')" style="width:118px;text-align:right">${mcNoteHtml(m)}`}</td>
-      <td class="n ${gp==null?'':(gp>=0?'pos':'neg')}">${gp==null?"—":TH0(gp)}</td>
-      <td class="n">${mg==null?"—":mg.toFixed(1)+"%"}</td></tr>`;
+  const cor={}; STATE.audit.forEach(a=>{ if(a.cor){ const m=monthKey(a.date); (cor[m]=cor[m]||[]).push(+a.date.slice(8)); } });
+  const kv=(k,v,sub,cls)=>`<div class="gkv"><span>${k}${sub?`<small>${sub}</small>`:""}</span><b class="${cls||""}">${v}</b></div>`;
+  const sgn=v=>(v<0?"−":"+")+TH0(Math.abs(v));
+  const okM=months.filter(m=>GP[m]&&GP[m].gp!=null);
+  const p1=v=>(v*100).toFixed(1)+"%";
+  const rows=months.slice().reverse().map(m=>{
+    const g=GP[m]||{none:true}, old=AG[m]&&AG[m].cogs!=null?num(AG[m].acc_net)-num(AG[m].cogs):null;
+    const why=g.part?"เลือกไม่เต็มเดือน":g.err?"โหลดไม่สำเร็จ กดโหลดข้อมูลอีกครั้ง":g.wait?"รอข้อมูลวันแรกของเดือน":"ข้อมูลทุนยังไม่พอ";
+    const chips=(isPart(m)?' <span class="chip" style="background:#fee2e2;color:#b91c1c">ตรวจยังไม่ครบ</span>':"");
+    if(g.gp==null) return `<div class="gm"><div class="gh"><span>${beMonth(m)}${chips}<small>ยอดขาย ${TH0(rev[m])}</small></span><span class="gv"><b>—</b><small>${why}</small></span></div></div>`;
+    const gap=rev[m]+g.upk-g.net, live=g.to<monEnd(m);
+    return `<details class="gm"><summary class="gh"><span>${beMonth(m)}${chips}<small>ยอดขาย ${TH0(rev[m])}</small></span><span class="gv"><b class="${g.gp>=0?"pos":"neg"}">${TH0(g.gp)}</b><small>${live?"ถึง "+beDate(g.to).slice(0,5)+" · ":""}${p1(g.gp/g.base)} · แม่นยำ ${p1(g.acc)}</small></span></summary>
+      ${kv("ยอดขายที่ตรวจแล้ว",TH0(rev[m]),aud[m]+" วัน"+(cor[m]?" · แก้ยอดวันที่ "+cor[m].join(", "):""))}
+      ${Math.abs(g.upk)>1?kv("ปรับราคา UPK",sgn(g.upk),"เฮียไช้สรุปหลังจบเดือน"):""}
+      ${Math.abs(gap)>1?kv(live&&gap>0?"วันที่ยังไม่คิดกำไร":"ส่วนต่างอื่น",sgn(-gap),live&&gap>0?"วันนี้ รอข้อมูลครบวัน":"ACC เปลี่ยนหลังตรวจ"):""}
+      ${kv("ยอดขายที่ยังไม่รู้ทุน","−"+TH0(g.unknown),"ไม่นำมาคิดกำไร")}
+      ${kv("ต้นทุนขาย","−"+TH0(g.cost),"ราคาซื้อล่าสุดก่อนวันขาย"+(g.est>0.001?" · ทุนประมาณ "+p1(g.est):""))}
+      ${kv("กำไรขั้นต้น",TH0(g.gp),p1(g.gp/g.base)+" ของยอดขายที่รู้ทุน",g.gp>=0?"pos":"neg")}
+      <div class="gold">${old!=null&&!live?`วิธีเดิม (ทุนเฉลี่ย ACC) ได้ ${TH0(old)} ${old>=g.gp?"สูงกว่า":"ต่ำกว่า"} ${TH0(Math.abs(old-g.gp))} · `:""}${MC[m]&&MC[m].cogs!=null?`ต้นทุนในรายงาน ACC ที่เคยกรอก ${TH0(num(MC[m].cogs))} · `:""}เงินจ่ายซื้อของเดือนนี้ ${buy[m]>0?TH0(buy[m]):"—"}</div></details>`;
   }).join("");
-
-  const tR=months.reduce((s,m)=>s+rev[m],0);
-  const tB=months.reduce((s,m)=>s+buy[m],0);
-  const entered=months.filter(m=>cogsOf(m)!=null);
-  const tC=entered.reduce((s,m)=>s+cogsOf(m),0);
-  const tGP=entered.length?entered.reduce((s,m)=>s+(rev[m]-cogsOf(m)),0):null;
-  const revEnt=entered.reduce((s,m)=>s+rev[m],0);
-  const tMg=(tGP==null||revEnt<=0)?null:(tGP/revEnt*100);
-
+  const tG=okM.reduce((x,m)=>x+GP[m].gp,0), tBs=okM.reduce((x,m)=>x+GP[m].base,0), tR=okM.reduce((x,m)=>x+rev[m],0);
   el.innerHTML=`
+  <style>.gm{border-bottom:1px solid var(--bd)}.gm:last-of-type{border-bottom:0}.gh{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:7px 0;min-height:44px;font-size:14px;line-height:1.4;list-style:none}summary.gh{cursor:pointer}.gh::-webkit-details-marker{display:none}summary.gh .gv:after{content:"›";position:absolute;right:0;top:50%;transform:translateY(-50%);color:var(--mut);font-size:20px}details[open] summary.gh .gv:after{transform:translateY(-50%) rotate(90deg)}.gv{position:relative;text-align:right;padding-right:20px;white-space:nowrap}.gv b{font-size:15.5px}.gh small,.gkv small{display:block;color:var(--mut);font-size:12px;font-weight:400}.gkv{display:flex;justify-content:space-between;gap:12px;padding:5px 0 5px 12px;font-size:13.5px;line-height:1.4;border-top:1px solid #f1f5f9}.gkv b{white-space:nowrap}.gold{color:var(--mut);font-size:12px;padding:4px 0 10px 12px}.gt{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:2px 0 6px;font-size:12.5px}.gt b{font-size:20px}.gt .muted{font-size:12px}#cGross{max-height:170px}</style>
   <div class="card">
-    <h3>📈 กำไรขั้นต้น (ยอดขาย − ต้นทุนขาย)</h3>
-    ${warn}
-    ${basisNote}
-    ${months.length?`<div class="scroll"><table>
-      <thead><tr><th>เดือน</th><th class="n">ยอดขาย POS</th><th class="n">เงินจ่ายซื้อ (เงินสด)</th><th class="n">ต้นทุนขาย (ACC-BILLING)</th><th class="n">กำไรขั้นต้น</th><th class="n">% กำไร</th></tr></thead>
-      <tbody>${body}</tbody>
-      <tfoot><tr class="tot"><td>รวม${entered.length&&entered.length<months.length?" (กำไรเฉพาะเดือนที่กรอก)":""}</td><td class="n">${TH0(tR)}</td><td class="n">${TH0(tB)}</td>
-        <td class="n">${entered.length?TH0(tC):"—"}</td><td class="n ${tGP==null?'':(tGP>=0?'pos':'neg')}">${tGP==null?"—":TH0(tGP)}</td>
-        <td class="n">${tMg==null?"—":tMg.toFixed(1)+"%"}</td></tr></tfoot>
-    </table></div>
-    <div class="muted" style="margin-top:6px">“เงินจ่ายซื้อ (เงินสด)” = เงินที่จ่ายซื้อของจริงในเดือน (กระแสเงินสด) · “ต้นทุนขาย” = ต้นทุนเฉพาะของที่ขายออกไปจริง กรอกจากรายงาน ACC-BILLING · สองอันนี้ไม่เท่ากัน</div>
-    <canvas id="cGross" style="margin-top:12px"></canvas>`:`<div class="muted">ยังไม่มีข้อมูลยอดขายในช่วงนี้</div>`}
+    <h3>📈 กำไรขั้นต้น</h3>
+    ${okM.length?`<div class="gt"><span class="muted">รวม ${okM.length} เดือน · ยอดขาย ${TH0(tR)}</span><span style="text-align:right"><b class="${tG>=0?"pos":"neg"}">${TH0(tG)}</b> <span class="muted">${tBs>0?p1(tG/tBs):""}</span></span></div><div style="height:160px;margin-bottom:4px"><canvas id="cGross"></canvas></div>`:""}
+    ${rows||'<div class="muted">ยังไม่มีข้อมูลยอดขายในช่วงนี้</div>'}
+    <div class="muted" style="margin-top:10px">ทุนคิดจากราคาซื้อล่าสุดก่อนวันขาย ใช้ตัวคิดเดียวกับหน้าดูยอดขาย เลขจึงเท่ากัน · แตะเดือนเพื่อดูที่มา</div>
   </div>`;
-  if(months.length){
-    const ctx=document.getElementById("cGross"); if(chartGross) chartGross.destroy();
-    const ds=[
-      {type:"bar",label:"ยอดขาย",data:months.map(m=>rev[m]),backgroundColor:"#bbf7d0"},
-      {type:"bar",label:"เงินจ่ายซื้อ (เงินสด)",data:months.map(m=>buy[m]),backgroundColor:"#fde68a"}
-    ];
-    if(entered.length) ds.push({type:"line",label:"กำไรขั้นต้น",data:months.map(m=>cogsOf(m)==null?null:rev[m]-cogsOf(m)),borderColor:"#16a34a",backgroundColor:"#16a34a",tension:.2,spanGaps:true});
-    chartGross=new Chart(ctx,{data:{labels:months.map(beMonth),datasets:ds},options:{scales:{y:{ticks:{callback:v=>TH0(v)}}}}});
+  if(chartGross){ chartGross.destroy(); chartGross=null; }
+  if(okM.length&&window.Chart){
+    chartGross=new Chart(document.getElementById("cGross"),{type:"line",data:{labels:okM.map(m=>beMonth(m).split(" ")[0]),datasets:[{label:"กำไรขั้นต้น",data:okM.map(m=>Math.round(GP[m].gp)),borderColor:"#16a34a",backgroundColor:"#16a34a",tension:0,borderWidth:2.5,pointRadius:4}]},options:{plugins:{legend:{display:false}},maintainAspectRatio:false,scales:{x:{grid:{display:false},ticks:{maxRotation:0,font:{size:11}}},y:{beginAtZero:true,ticks:{maxTicksLimit:4,font:{size:11},callback:v=>TH0(v/1000)+" พัน"}}}}});
   }
 }
-window.saveMonthlyCogs=async function(m){
-  const inp=document.getElementById("mc_"+m); if(!inp||!sb) return;
-  const raw=String(inp.value||"").trim();
-  try{
-    if(raw===""){ await sb.from("rev_monthly_cogs").delete().eq("month",m); if(STATE.mcogs) delete STATE.mcogs[m]; }
-    else{
-      const val=r2(inp.value);
-      const prev=(STATE.mcogs&&STATE.mcogs[m])?STATE.mcogs[m]:null;
-      const prevC=(prev&&prev.cogs!=null&&prev.cogs!=="")?num(prev.cogs):null;
-      const row={month:m,cogs:val,updated_by:ROLE||"owner",updated_at:new Date().toISOString()};
-      /* ตัวเลขเปลี่ยน = โน้ตเก่าอธิบายตัวเลขเก่า ต้องเขียนที่มาใหม่ (ไม่งั้นโน้ตไม่ตรงกับเลข) */
-      if(prevC==null||Math.abs(prevC-val)>0.005) row.note='ต้นทุนเฉลี่ย · รายงาน “กำไรขั้นต้น (ประจำเดือน)” ACC-BILLING'+(prevC!=null?" · แก้จากเดิม "+TH0(prevC):"");
-      const {error}=await sb.from("rev_monthly_cogs").upsert(row,{onConflict:"month"});
-      if(error){ alert("บันทึกต้นทุนขายไม่สำเร็จ: "+error.message); return; }
-      if(!STATE.mcogs) STATE.mcogs={}; STATE.mcogs[m]=Object.assign({},STATE.mcogs[m]||{},row);
-    }
-    renderGross();
-  }catch(e){ alert("ผิดพลาด: "+e.message); }
-};
 
 /* ================= BOOT ================= */
 (async function(){

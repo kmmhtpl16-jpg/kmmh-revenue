@@ -147,7 +147,7 @@ td.wdc select{max-width:210px}
 <main id="app" class="hide">
 <header>
   <h1>💼 การเงินบริษัท</h1>
-  <div class="sub">กิจมั่งมีโฮม <span style="opacity:.6">· v4.15</span></div><!-- v4.15 26ธ.ค.69 กำไรขั้นต้นใช้ราคาซื้อล่าสุด (sales_view_get) · v4.14 การ์ดกู้ UOB โชว์วันครบกำหนด · โอนคืนลูกค้าไม่นับเป็นรายจ่าย · กระทบยอดใบสำคัญจ่ายรวมเงินเบิกสด · จับคู่โอนยอมต่าง 2 บาท -->
+  <div class="sub">กิจมั่งมีโฮม <span style="opacity:.6">· v4.15.1</span></div><!-- v4.15.1 โหลดกำไรทีละ 2 เดือน + ลองใหม่ 1 ครั้ง · v4.15 26ธ.ค.69 กำไรขั้นต้นใช้ราคาซื้อล่าสุด (sales_view_get) · v4.14 การ์ดกู้ UOB โชว์วันครบกำหนด · โอนคืนลูกค้าไม่นับเป็นรายจ่าย · กระทบยอดใบสำคัญจ่ายรวมเงินเบิกสด · จับคู่โอนยอมต่าง 2 บาท -->
 </header>
 <div class="wrap">
   <nav class="topnav">
@@ -508,10 +508,10 @@ const GP_FROM="2026-06";
 const bkkToday=()=>new Date(Date.now()+7*3600e3).toISOString().slice(0,10);
 const monEnd=m=>m+"-"+pad2(new Date(+m.slice(0,4),+m.slice(5,7),0).getDate());
 /* คืน {เดือน:{gp,base,cost,unknown,est,acc,upk,net,to}} · เลือกไม่เต็มเดือน = {part:true} · โหลดไม่ได้ = {err:true} (ห้ามถอยไปใช้ทุนเฉลี่ยเงียบ ๆ) */
-async function loadGP(from,to){
+async function loadGP(from,to,alive){   /* alive() = false เมื่อมีการกดโหลดรอบใหม่ → รอบเก่าหยุดขอเพิ่ม */
   const today=bkkToday(), out={}, ms=[]; let m=from.slice(0,7)<GP_FROM?GP_FROM:from.slice(0,7); const last=(to<today?to:today).slice(0,7);
   while(m<=last){ ms.push(m); const y=+m.slice(0,4),k=+m.slice(5,7); m=k===12?(y+1)+"-01":y+"-"+pad2(k+1); }
-  await Promise.all(ms.map(async function(m){
+  const one=async function(m){
     const end=monEnd(m)<today?monEnd(m):today;
     if(from>m+"-01"||to<(monEnd(m)<today?monEnd(m):dShift(today,-1))){ out[m]={part:true}; return; }
     try{
@@ -522,7 +522,11 @@ async function loadGP(from,to){
       const g=d.gp, base=num(g.net)-num(g.u), acc=num(g.s)>0?1-num(g.u)/num(g.s):0;
       out[m]=acc<0.5||base<=0?{none:true}:{gp:base-num(g.k),base:base,cost:num(g.k),unknown:num(g.u),est:num(g.s)>0?num(g.e)/num(g.s):0,acc:acc,upk:num(d.mon.upk),net:num(g.net),to:g.to};
     }catch(e){ out[m]={err:true}; }
-  }));
+  };
+  /* ขอทีละ 2 เดือน (ขอพร้อมกันหมดตอนฐานเพิ่งตื่น = เกินเวลา 8 วินาที) · เดือนที่พลาดลองใหม่อีก 1 ครั้ง ทีละเดือน */
+  const q=ms.slice(), work=async function(){ while(q.length&&alive()) await one(q.shift()); };
+  await Promise.all([work(),work()]);
+  for(const m of ms) if(alive()&&out[m]&&out[m].err) await one(m);
   return out;
 }
 let _loadSeq=0;   /* กดโหลดซ้อนกัน = ใช้ผลของรอบล่าสุดเท่านั้น ไม่ให้ข้อมูลคนละช่วงปนกัน */
@@ -559,7 +563,7 @@ async function reloadAll(){
     /* 26 ก.ย.69 — วันขายจริง + ต้นทุนเฉลี่ยรายเดือนจาก ACC-BILLING (ตัวดึง 26a ขึ้นไป) · นับถึงเมื่อวาน (วันนี้ยังไม่ปิดร้าน) */
     let _accg={}; if(ROLE==="owner") try{ const _y=dShift(bkkToday(),-1); const _g=await sb.rpc("acc_monthly_gross",{p_from:from,p_to:(to<_y?to:_y)}); if(_g&&!_g.error&&_g.data) _accg=_g.data; }catch(_eG){}
     /* 26 ธ.ค.69 — กำไรขั้นต้นรายเดือนจาก sales_view_get (ตัวเดียวกับหน้า "ดูยอดขาย") = ทุนจากราคาซื้อล่าสุด · คิดเต็มเดือนเท่านั้น */
-    const _gp=ROLE==="owner"?await loadGP(from,to):{};
+    const _gp=ROLE==="owner"?await loadGP(from,to,()=>seq===_loadSeq):{};
     if(seq!==_loadSeq) return;
     /* โหลดครบแล้วค่อยเขียน STATE ทีเดียว ข้อมูลทุกตัวจึงเป็นช่วงเดียวกัน */
     STATE.accg=_accg; STATE.gp=_gp;
